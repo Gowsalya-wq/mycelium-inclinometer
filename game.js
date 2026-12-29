@@ -12,6 +12,14 @@
   }));
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const LEVEL_COUNT = 2;
+  const NODE_LAYOUT = [
+    { id: "entry", label: "ENTRY NODE", x: 196, y: 397 },
+    { id: "lower", label: "LOWER JUNCTION", x: 394, y: 326 },
+    { id: "switchback", label: "SWITCHBACK NODE", x: 390, y: 258 },
+    { id: "upper", label: "UPPER JUNCTION", x: 395, y: 192 },
+  ];
+  const NODE_PANEL = { x: 704, y: 250, width: 230, height: 178 };
+  const MECHANISM_BUTTON = { x: 716, y: 334, width: 206, height: 34 };
 
   let width = 0;
   let height = 0;
@@ -34,6 +42,15 @@
         pitchDegrees: 0,
         rollDegrees: 0,
       },
+      nodes: NODE_LAYOUT.map((node) => ({
+        ...node,
+        pitchDegrees: 0,
+        rollDegrees: 0,
+        mechanismActive: false,
+      })),
+      selectedNodeId: NODE_LAYOUT[0].id,
+      feedback: null,
+      mechanismsActivated: 0,
       loadBalance: {
         percentage: 50,
       },
@@ -63,18 +80,153 @@
     if (outcome !== "won" && outcome !== "lost") {
       throw new RangeError('Outcome must be "won" or "lost".');
     }
+    if (gameState.outcome !== null) return false;
     gameState.outcome = outcome;
     gameState.gameMode = outcome;
+    return true;
   }
 
   function updateGameState(deltaSeconds) {
+    if (gameState.feedback) {
+      gameState.feedback.remainingSeconds -= deltaSeconds;
+      if (gameState.feedback.remainingSeconds <= 0) gameState.feedback = null;
+    }
     if (gameState.gameMode !== "playing") return;
 
     gameState.timers.elapsedSeconds += deltaSeconds;
     gameState.timers.levelElapsedSeconds += deltaSeconds;
-    gameState.inclinometerAngles.rollDegrees = reducedMotion.matches
-      ? 0
-      : Math.sin(elapsed * 0.38) * 2.4;
+  }
+
+  function canAcceptInput() {
+    return gameState.gameMode === "playing" && gameState.outcome === null;
+  }
+
+  function selectedNode() {
+    return gameState.nodes.find((node) => node.id === gameState.selectedNodeId);
+  }
+
+  function setFeedback(message, kind = "change") {
+    gameState.feedback = { message, kind, remainingSeconds: 1.5 };
+  }
+
+  function selectNode(nodeId) {
+    if (!canAcceptInput()) return false;
+    const node = gameState.nodes.find((candidate) => candidate.id === nodeId);
+    if (!node) return false;
+
+    gameState.selectedNodeId = node.id;
+    gameState.inclinometerAngles.pitchDegrees = node.pitchDegrees;
+    gameState.inclinometerAngles.rollDegrees = node.rollDegrees;
+    setFeedback(`${node.label} SELECTED`, "select");
+    return true;
+  }
+
+  function adjustSelectedNode(axis, amount) {
+    if (!canAcceptInput()) return false;
+    const node = selectedNode();
+    const property = axis === "pitch" ? "pitchDegrees" : "rollDegrees";
+    const nextAngle = Math.max(-45, Math.min(45, node[property] + amount));
+    if (nextAngle === node[property]) return false;
+
+    node[property] = nextAngle;
+    gameState.inclinometerAngles[property] = nextAngle;
+    setFeedback(`${axis.toUpperCase()} ${nextAngle > 0 ? "+" : ""}${nextAngle.toFixed(0)}°`, "change");
+    return true;
+  }
+
+  function activateMechanism() {
+    if (!canAcceptInput()) return false;
+    const node = selectedNode();
+    node.mechanismActive = !node.mechanismActive;
+    if (node.mechanismActive) gameState.mechanismsActivated += 1;
+    setFeedback(node.mechanismActive ? "COUPLING ENGAGED" : "COUPLING RELEASED", "mechanism");
+    return true;
+  }
+
+  function worldPointFromPointer(event) {
+    const bounds = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - bounds.left - offsetX) / scale,
+      y: (event.clientY - bounds.top - offsetY) / scale,
+    };
+  }
+
+  function isInside(point, rectangle) {
+    return point.x >= rectangle.x
+      && point.x <= rectangle.x + rectangle.width
+      && point.y >= rectangle.y
+      && point.y <= rectangle.y + rectangle.height;
+  }
+
+  let dragState = null;
+
+  function handlePointerDown(event) {
+    if (!canAcceptInput()) return;
+    const point = worldPointFromPointer(event);
+    canvas.focus({ preventScroll: true });
+
+    if (isInside(point, MECHANISM_BUTTON)) {
+      activateMechanism();
+      event.preventDefault();
+      return;
+    }
+
+    const node = gameState.nodes.find(
+      (candidate) => Math.hypot(candidate.x - point.x, candidate.y - point.y) <= 16,
+    );
+    if (!node) return;
+
+    selectNode(node.id);
+    dragState = { pointerId: event.pointerId, lastX: point.x, lastY: point.y };
+    canvas.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  function handlePointerMove(event) {
+    if (!dragState || dragState.pointerId !== event.pointerId) return;
+    if (!canAcceptInput()) {
+      dragState = null;
+      return;
+    }
+
+    const point = worldPointFromPointer(event);
+    const rollSteps = Math.trunc((point.x - dragState.lastX) / 5);
+    const pitchSteps = -Math.trunc((point.y - dragState.lastY) / 5);
+    if (rollSteps !== 0) {
+      adjustSelectedNode("roll", rollSteps);
+      dragState.lastX += rollSteps * 5;
+    }
+    if (pitchSteps !== 0) {
+      adjustSelectedNode("pitch", pitchSteps);
+      dragState.lastY -= pitchSteps * 5;
+    }
+  }
+
+  function handlePointerUp(event) {
+    if (!dragState || dragState.pointerId !== event.pointerId) return;
+    dragState = null;
+    if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+  }
+
+  function handleKeyDown(event) {
+    if (!canAcceptInput()) return;
+
+    const key = event.key.toLowerCase();
+    const nodeIndex = Number(key) - 1;
+    if (Number.isInteger(nodeIndex) && nodeIndex >= 0 && nodeIndex < gameState.nodes.length) {
+      selectNode(gameState.nodes[nodeIndex].id);
+      event.preventDefault();
+      return;
+    }
+
+    const step = event.shiftKey ? 5 : 1;
+    if (key === "arrowleft") adjustSelectedNode("roll", -step);
+    else if (key === "arrowright") adjustSelectedNode("roll", step);
+    else if (key === "arrowup") adjustSelectedNode("pitch", step);
+    else if (key === "arrowdown") adjustSelectedNode("pitch", -step);
+    else if (key === " " || key === "enter") activateMechanism();
+    else return;
+    event.preventDefault();
   }
 
   function resizeCanvas() {
@@ -350,6 +502,130 @@
     context.restore();
   }
 
+  function drawInclinometerNode(node, index, time) {
+    const selected = node.id === gameState.selectedNodeId;
+    const radius = selected ? 11 : 8;
+
+    context.save();
+    if (node.mechanismActive || selected) {
+      context.shadowColor = node.mechanismActive ? "#aaffb5" : "#c5e8a4";
+      context.shadowBlur = node.mechanismActive ? 17 : 10;
+    }
+
+    context.beginPath();
+    context.arc(node.x, node.y, radius, 0, Math.PI * 2);
+    context.fillStyle = node.mechanismActive ? "#b9f4b0" : "#13251a";
+    context.fill();
+    context.shadowBlur = 0;
+    context.strokeStyle = node.mechanismActive
+      ? "#d9ffd1"
+      : selected ? "#e4f2c5" : "#83bd83";
+    context.lineWidth = selected ? 2 : 1.4;
+    context.stroke();
+
+    if (selected) {
+      const pulse = gameState.feedback
+        ? Math.sin(time * 10) * 1.5
+        : 0;
+      context.beginPath();
+      context.arc(node.x, node.y, radius + 5 + pulse, 0, Math.PI * 2);
+      context.strokeStyle = "rgba(197, 232, 164, 0.62)";
+      context.lineWidth = 1;
+      context.stroke();
+    }
+
+    context.fillStyle = node.mechanismActive ? "#16301d" : "#dce9c7";
+    context.font = "700 8px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(String(index + 1), node.x, node.y + 3);
+    context.textAlign = "start";
+    context.restore();
+  }
+
+  function drawNodePanel() {
+    const panel = NODE_PANEL;
+    const node = selectedNode();
+    const button = MECHANISM_BUTTON;
+
+    context.fillStyle = "rgba(6, 16, 12, 0.9)";
+    context.strokeStyle = "rgba(169, 190, 132, 0.44)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(panel.x, panel.y, panel.width, panel.height, 12);
+    context.fill();
+    context.stroke();
+
+    context.fillStyle = "#a9bd92";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.letterSpacing = "1.5px";
+    context.fillText("INCLINOMETER NODE", panel.x + 14, panel.y + 19);
+    context.letterSpacing = "0px";
+
+    context.fillStyle = "#e2edcf";
+    context.font = "600 11px 'Segoe UI', sans-serif";
+    context.fillText(node.label, panel.x + 14, panel.y + 43);
+    context.fillStyle = "#bdd29e";
+    context.font = "11px 'Segoe UI', sans-serif";
+    context.fillText(
+      `PITCH ${node.pitchDegrees > 0 ? "+" : ""}${node.pitchDegrees}°   ROLL ${node.rollDegrees > 0 ? "+" : ""}${node.rollDegrees}°`,
+      panel.x + 14,
+      panel.y + 66,
+    );
+
+    context.beginPath();
+    context.roundRect(button.x, button.y, button.width, button.height, 7);
+    context.fillStyle = node.mechanismActive ? "#6e9d69" : "#304a35";
+    context.fill();
+    context.strokeStyle = node.mechanismActive ? "#c4edaa" : "#789c75";
+    context.stroke();
+    context.fillStyle = "#edf5df";
+    context.font = "700 9px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(
+      node.mechanismActive ? "RELEASE COUPLING" : "ENGAGE COUPLING",
+      button.x + button.width / 2,
+      button.y + 21,
+    );
+    context.textAlign = "start";
+
+    context.fillStyle = "#9eb58f";
+    context.font = "8px 'Segoe UI', sans-serif";
+    context.fillText("DRAG NODE · ARROWS ALIGN · SHIFT = 5°", panel.x + 14, panel.y + 137);
+    const feedback = gameState.feedback ? gameState.feedback.message : "1-4 SELECT NODE  ·  SPACE ACTIVATE";
+    context.fillStyle = gameState.feedback?.kind === "mechanism" ? "#d6f1b5" : "#b9d39f";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.fillText(feedback, panel.x + 14, panel.y + 159);
+  }
+
+  function drawResultScreen() {
+    context.fillStyle = "rgba(3, 10, 7, 0.86)";
+    context.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+
+    const cardX = 270;
+    const cardY = 184;
+    const cardWidth = 420;
+    const cardHeight = 172;
+    context.beginPath();
+    context.roundRect(cardX, cardY, cardWidth, cardHeight, 16);
+    context.fillStyle = "rgba(14, 30, 21, 0.97)";
+    context.fill();
+    context.strokeStyle = "rgba(180, 218, 150, 0.55)";
+    context.lineWidth = 1.5;
+    context.stroke();
+
+    context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
+    context.font = "600 22px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(gameState.outcome === "won" ? "GROVE STABLE" : "SIGNAL LOST", WORLD_WIDTH / 2, cardY + 58);
+    context.fillStyle = "#b6c8a4";
+    context.font = "11px 'Segoe UI', sans-serif";
+    context.fillText(`LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`, WORLD_WIDTH / 2, cardY + 91);
+    context.fillStyle = "#8ea287";
+    context.font = "9px 'Segoe UI', sans-serif";
+    context.fillText("Reset the stage to begin another run.", WORLD_WIDTH / 2, cardY + 122);
+    context.textAlign = "start";
+  }
+
   function drawGrove(time) {
     drawCave(time);
 
@@ -390,6 +666,8 @@
     context.letterSpacing = "1px";
     context.fillText("REST POCKETS", 422, 332);
     context.letterSpacing = "0px";
+
+    gameState.nodes.forEach((node, index) => drawInclinometerNode(node, index, time));
   }
 
   function drawInstrument() {
@@ -464,6 +742,8 @@
     context.letterSpacing = "0px";
 
     drawInstrument();
+    drawNodePanel();
+    if (gameState.outcome !== null) drawResultScreen();
   }
 
   function frame(timestamp) {
@@ -481,6 +761,12 @@
     reset: resetGame,
     setOutcome: setGameOutcome,
   });
+
+  canvas.addEventListener("pointerdown", handlePointerDown);
+  canvas.addEventListener("pointermove", handlePointerMove);
+  canvas.addEventListener("pointerup", handlePointerUp);
+  canvas.addEventListener("pointercancel", handlePointerUp);
+  canvas.addEventListener("keydown", handleKeyDown);
 
   new ResizeObserver(resizeCanvas).observe(canvas);
   window.addEventListener("resize", resizeCanvas);

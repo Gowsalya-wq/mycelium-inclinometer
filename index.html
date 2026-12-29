@@ -11,10 +11,11 @@
   </head>
   <body>
     <main class="grove" aria-label="Mycelium Inclinometer">
-      <canvas id="grove-canvas" aria-label="Underground fungal route: start at the lower left, follow glowing platforms through a switchback and safe rest areas to Output A or Output B.">
+      <canvas id="grove-canvas" tabindex="0" aria-describedby="control-help" aria-label="Underground fungal route with selectable inclinometer nodes, glowing platforms, safe rest areas, and Output A and Output B.">
         Your browser does not support HTML canvas.
       </canvas>
       <p class="sr-only">Start at the lower left. Follow the glowing platforms through the switchback, rest at the marked safe pockets, and choose Output A or Output B.</p>
+      <p class="sr-only" id="control-help">Click or drag a numbered node to select and align it. Use keys 1 through 4 to select, arrow keys to adjust pitch and roll, Shift for five-degree steps, and Enter or Space to toggle its coupling. Controls are locked after a win or loss.</p>
     </main>
   </body>
 </html>
