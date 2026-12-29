@@ -25,6 +25,13 @@
     { id: "split", label: "OUTPUT JUNCTION", x: 710, y: 134, targetPitch: 0, targetRoll: -2 },
   ];
   const TUTORIAL_NODE_LAYOUT = NODE_LAYOUT.slice(0, 2);
+  const LOAD_TYPES = {
+    swift: { label: "SWIFT", speed: 250, balanceTolerance: 1, color: "#8ddcda" },
+    heavy: { label: "HEAVY", speed: 170, balanceTolerance: 3, color: "#e5bd75" },
+  };
+  const TUTORIAL_LOAD_LAYOUT = [
+    { id: "load-01", type: "heavy", radius: 5, laneOffset: 0, delaySeconds: 0, materialUnits: 10 },
+  ];
   const TUTORIAL_ENTRY_ROUTE = [
     [196, 397], [202, 382], [208, 365], [212, 348], [214, 335], [225, 335],
     [246, 335], [280, 335], [320, 335], [336, 335], [350, 332], [366, 328], [394, 326],
@@ -34,6 +41,11 @@
     [[394, 326], [386, 320], [380, 306], [380, 286], [380, 270], [400, 270], [440, 270], [480, 270], [500, 266], [516, 258], [524, 246], [524, 232], [520, 222], [512, 218], [500, 220], [480, 223], [460, 223], [440, 220], [420, 214], [400, 203], [380, 200], [364, 200]],
     [[364, 200], [376, 188], [389, 175], [403, 162], [417, 149], [430, 136], [442, 134], [450, 134], [476, 134], [508, 134], [534, 134], [558, 134]],
     [[558, 134], [578, 134], [603, 134], [630, 134], [656, 134], [684, 134], [710, 134]],
+  ];
+  const SAFE_DETOUR_ROUTE = [
+    [394, 326], [380, 312], [350, 300], [320, 292], [286, 286], [264, 282],
+    [252, 264], [252, 240], [256, 220], [264, 204], [280, 192], [308, 190],
+    [336, 194], [364, 200],
   ];
   const CHUTE_ROUTES = {
     A: [[710, 134], [726, 134], [742, 136], [758, 140], [770, 146], [770, 160], [770, 173], [770, 185]],
@@ -52,10 +64,26 @@
     { id: "split", x: 625, y: 154, width: 112, height: 19, label: "SPLIT" },
   ];
   const LOAD_LAYOUT = [
-    { id: "load-01", radius: 4, laneOffset: -9, delaySeconds: 0, materialUnits: 10 },
-    { id: "load-02", radius: 4, laneOffset: 9, delaySeconds: 0.32, materialUnits: 10 },
+    { id: "load-01", type: "swift", radius: 4, laneOffset: -9, delaySeconds: 0, materialUnits: 10 },
+    { id: "load-02", type: "heavy", radius: 4, laneOffset: 9, delaySeconds: 0.32, materialUnits: 10 },
   ];
   const CHUTE_REQUIREMENTS = { A: 10, B: 10 };
+  const BONUS_SUPPLY_UNITS = 2;
+  const BONUS_SUPPLY_LAYOUT = {
+    1: { x: 146, y: 388 },
+    2: { x: 264, y: 282 },
+  };
+  const BONUS_COLLECTION_RADIUS = { 1: 52, 2: 160 };
+  const SAFE_PATH_HIT_AREA = { x: 248, y: 296, width: 210, height: 22 };
+  const FAST_DELIVERY_SECONDS = 45;
+  const ACHIEVEMENTS = {
+    firstFlow: { label: "FIRST FLOW", points: 20 },
+    trueLevel: { label: "TRUE LEVEL", points: 40 },
+    sporeGatherer: { label: "SPORE GATHERER", points: 15 },
+    dualConduit: { label: "DUAL CONDUIT", points: 30 },
+    quickDelivery: { label: "QUICK DELIVERY", points: 30 },
+    safePathfinder: { label: "SAFE PATHFINDER", points: 25 },
+  };
   const SPORE_BLOOM_SECONDS = 5;
   const SPORE_CLEAR_SECONDS = 4;
   const SPORE_WARNING_SECONDS = 3;
@@ -66,7 +94,6 @@
   const SPORE_CYCLE_SECONDS = SPORE_B_BLOOM_END + SPORE_CLEAR_SECONDS;
   const SPORE_DISPATCH_BUFFER_SECONDS = 0.5;
   const MAX_FLOW_UNITS_PER_SECOND = 50;
-  const LOAD_SPEED = 210;
   const LOAD_COLLISION_SLOWDOWN = 0.55;
   const ROUTE_HAZARDS = [
     { id: "thorn-snag", x: 541, y: 253, radius: 4 },
@@ -94,7 +121,7 @@
     },
   ];
   const NODE_PANEL = { x: 704, y: 232, width: 230, height: 195 };
-  const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 112 };
+  const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 124 };
   const LEVEL_OBJECTIVES_PANEL = { x: 270, y: 83, width: 420, height: 47 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
   const AUDIO_BUTTON = { x: 776, y: 38, width: 48, height: 42 };
@@ -145,7 +172,7 @@
     }
 
     const nodeLayout = level === 1 ? TUTORIAL_NODE_LAYOUT : NODE_LAYOUT;
-    const loadLayout = level === 1 ? LOAD_LAYOUT.slice(0, 1) : LOAD_LAYOUT;
+    const loadLayout = level === 1 ? TUTORIAL_LOAD_LAYOUT : LOAD_LAYOUT;
     const requirements = level === 1 ? { A: loadLayout[0].materialUnits, B: 0 } : CHUTE_REQUIREMENTS;
     const totalMaterialUnits = loadLayout.reduce((total, load) => total + load.materialUnits, 0);
 
@@ -164,7 +191,12 @@
       })),
       loads: loadLayout.map((load, index) => ({
         ...load,
+        typeLabel: LOAD_TYPES[load.type].label,
+        speed: LOAD_TYPES[load.type].speed,
+        balanceTolerance: LOAD_TYPES[load.type].balanceTolerance,
+        typeColor: LOAD_TYPES[load.type].color,
         targetChute: "A",
+        bonusUnits: 0,
         routeIndex: 0,
         position: index === 0 ? { x: 178, y: 408 } : { x: 189, y: 418 },
         status: "stable",
@@ -178,6 +210,17 @@
       loadProgress: 0,
       loadTransfer: null,
       feedback: null,
+      bonusSupply: {
+        position: { ...BONUS_SUPPLY_LAYOUT[level] },
+        units: BONUS_SUPPLY_UNITS,
+        collected: false,
+      },
+      safePathUnlocked: false,
+      safePathSelected: false,
+      safePathUsed: false,
+      perfectAlignments: 0,
+      achievements: [],
+      rewardPoints: 0,
       mechanismsActivated: 0,
       loadBalance: {
         percentage: 100,
@@ -421,8 +464,9 @@
     for (const load of gameState.loads) {
       if (!load.movement || load.movement.delaySeconds > 0) continue;
       const movement = load.movement;
-      inTransitUnits += load.materialUnits;
-      const loadRate = load.materialUnits
+      const units = getLoadUnits(load);
+      inTransitUnits += units;
+      const loadRate = units
         * movement.speed
         * movement.alignmentFactor
         * movement.speedMultiplier
@@ -455,9 +499,24 @@
   }
 
   function getAlignmentTolerance() {
-    return gameState.currentLevel === 1
+    const stageTolerance = gameState.currentLevel === 1
       ? TUTORIAL_ALIGNMENT_TOLERANCE_DEGREES
       : ALIGNMENT_TOLERANCE_DEGREES;
+    const activeLoadTolerances = gameState.loads
+      .filter((load) => load.status !== "delivered" && load.status !== "failed")
+      .map((load) => getLoadBalanceTolerance(load));
+    return Math.min(stageTolerance, ...activeLoadTolerances);
+  }
+
+  function getLoadBalanceTolerance(load) {
+    const stageTolerance = gameState.currentLevel === 1
+      ? TUTORIAL_ALIGNMENT_TOLERANCE_DEGREES
+      : ALIGNMENT_TOLERANCE_DEGREES;
+    return Math.min(stageTolerance, load.balanceTolerance);
+  }
+
+  function getLoadUnits(load) {
+    return load.materialUnits + load.bonusUnits;
   }
 
   function selectedNode() {
@@ -492,10 +551,14 @@
     };
   }
 
-  function getLoadRoute(fromNodeIndex, toNodeIndex, chute) {
+  function getLoadRoute(fromNodeIndex, toNodeIndex, chute, useSafeDetour = false) {
     const points = gameState.currentLevel === 1 && toNodeIndex === null
       ? TUTORIAL_CHUTE_ROUTE
-      : toNodeIndex === null ? CHUTE_ROUTES[chute] : ROUTE_LINKS[fromNodeIndex];
+      : toNodeIndex === null
+        ? CHUTE_ROUTES[chute]
+        : useSafeDetour && fromNodeIndex === 1 && toNodeIndex === 2
+          ? SAFE_DETOUR_ROUTE
+          : ROUTE_LINKS[fromNodeIndex];
     return smoothRoutePoints(points).map(([x, y]) => ({ x, y }));
   }
 
@@ -527,7 +590,7 @@
 
   function getPlannedChuteUnits(target) {
     return gameState.loads.reduce(
-      (total, load) => total + (load.targetChute === target ? load.materialUnits : 0),
+      (total, load) => total + (load.targetChute === target ? getLoadUnits(load) : 0),
       0,
     );
   }
@@ -573,7 +636,7 @@
   }
 
   function isLoadWithinBalanceLimit(load) {
-    const tolerance = getAlignmentTolerance();
+    const tolerance = getLoadBalanceTolerance(load);
     return Math.abs(load.balance.pitchError) <= tolerance
       && Math.abs(load.balance.rollError) <= tolerance;
   }
@@ -581,7 +644,7 @@
   function stopWithLoadFailure(load) {
     if (gameState.outcome !== null) return;
     load.status = "failed";
-    gameState.failureReason = `${load.id.toUpperCase()} exceeded the ±${getAlignmentTolerance()}° balance limit. All movement stopped.`;
+    gameState.failureReason = `${load.id.toUpperCase()} exceeded the ±${getLoadBalanceTolerance(load)}° balance limit. All movement stopped.`;
     stopAllLoads(load);
     setGameOutcome("lost");
   }
@@ -847,13 +910,14 @@
         load.status = "delivered";
         if (!load.deliveryRecorded) {
           load.deliveryRecorded = true;
-          gameState.chuteTargets.deliveredUnits[load.targetChute] += load.materialUnits;
-          gameState.supplyThroughput.deliveredUnits += load.materialUnits;
+          const deliveredUnits = getLoadUnits(load);
+          gameState.chuteTargets.deliveredUnits[load.targetChute] += deliveredUnits;
+          gameState.supplyThroughput.deliveredUnits += deliveredUnits;
           gameState.supplyThroughput.loadsDelivered += 1;
           playCue("delivery");
           if (gameState.currentLevel === 1) gameState.objectives.tutorial.delivered = true;
           setFeedback(
-            `${load.id.toUpperCase()} DELIVERED · OUTPUT ${load.targetChute} +${load.materialUnits}U`,
+            `${load.typeLabel} DELIVERED · OUTPUT ${load.targetChute} +${deliveredUnits}U`,
             "progress",
           );
         }
@@ -909,6 +973,7 @@
     }
     if (gameState.currentLevel === 2) gameState.objectives.supply.status = "complete";
     else gameState.objectives.tutorial.status = "complete";
+    awardStageAchievements();
     setFeedback(
       gameState.currentLevel === 1
         ? "TUTORIAL DELIVERY COMPLETE · OUTPUT A"
@@ -922,6 +987,104 @@
     gameState.feedback = { message, kind, remainingSeconds: 1.5 };
     if (kind === "warning") playCue("warning");
     else if (kind === "change" || kind === "aligned") playCue("adjust");
+  }
+
+  function awardAchievement(id) {
+    const achievement = ACHIEVEMENTS[id];
+    if (!achievement) throw new RangeError(`Unknown achievement: ${id}`);
+    if (gameState.achievements.some((earned) => earned.id === id)) return false;
+    gameState.achievements.push({ id, ...achievement });
+    gameState.rewardPoints += achievement.points;
+    setFeedback(`BADGE UNLOCKED · ${achievement.label} +${achievement.points} PTS`, "progress");
+    return true;
+  }
+
+  function awardStageAchievements() {
+    if (gameState.currentLevel === 1) {
+      awardAchievement("firstFlow");
+    } else {
+      awardAchievement("dualConduit");
+      if (gameState.timers.levelElapsedSeconds <= FAST_DELIVERY_SECONDS) {
+        awardAchievement("quickDelivery");
+      }
+      if (gameState.safePathUsed) awardAchievement("safePathfinder");
+    }
+    if (gameState.perfectAlignments === gameState.nodes.length) {
+      awardAchievement("trueLevel");
+    }
+  }
+
+  function collectBonusSupply() {
+    if (!canAcceptInput()) return false;
+    if (gameState.loadTransfer) {
+      setFeedback("WAIT AT A NODE BEFORE COLLECTING", "warning");
+      return false;
+    }
+    if (gameState.bonusSupply.collected) {
+      setFeedback("BONUS SPORES ALREADY GATHERED", "select");
+      return false;
+    }
+    if (gameState.currentLevel === 2
+      && (gameState.loadProgress !== 1 || gameState.selectedNodeId !== gameState.nodes[1].id)) {
+      setFeedback("BONUS SPORES · REACH THE LOWER JUNCTION", "warning");
+      return false;
+    }
+
+    const load = gameState.loads.find((candidate) => candidate.id === gameState.selectedLoadId);
+    if (!load || load.status === "delivered") {
+      setFeedback("SELECT AN ACTIVE LOAD FOR THE BONUS", "warning");
+      return false;
+    }
+    const distance = Math.hypot(
+      load.position.x - gameState.bonusSupply.position.x,
+      load.position.y - gameState.bonusSupply.position.y,
+    );
+    if (distance > BONUS_COLLECTION_RADIUS[gameState.currentLevel]) {
+      setFeedback(
+        gameState.currentLevel === 2 && gameState.loadProgress < 1
+          ? "BONUS SPORES · REACH THE LOWER JUNCTION"
+          : "BONUS SPORES · MOVE CLOSER TO THE SAFE POCKET",
+        "warning",
+      );
+      return false;
+    }
+
+    load.bonusUnits += gameState.bonusSupply.units;
+    gameState.bonusSupply.collected = true;
+    gameState.supplyThroughput.totalUnits += gameState.bonusSupply.units;
+    if (gameState.currentLevel === 2) gameState.safePathUnlocked = true;
+    awardAchievement("sporeGatherer");
+    setFeedback(
+      gameState.currentLevel === 2
+        ? `BONUS +${gameState.bonusSupply.units}U · HIDDEN SAFE PATH REVEALED · PRESS H AT LOWER JUNCTION`
+        : `BONUS +${gameState.bonusSupply.units}U ADDED TO ${load.typeLabel} CARGO`,
+      "progress",
+    );
+    return true;
+  }
+
+  function toggleSafePath() {
+    if (!canAcceptInput() || gameState.currentLevel !== 2) return false;
+    if (!gameState.safePathUnlocked) {
+      setFeedback("HIDDEN PATH · GATHER THE BONUS SPORES FIRST", "warning");
+      return false;
+    }
+    if (gameState.loadTransfer) {
+      setFeedback("WAIT AT THE LOWER JUNCTION TO CHOOSE A PATH", "warning");
+      return false;
+    }
+    if (gameState.loadProgress !== 1 || gameState.selectedNodeId !== gameState.nodes[1].id) {
+      setFeedback("HIDDEN SAFE PATH · SELECT THE LOWER JUNCTION", "warning");
+      return false;
+    }
+    gameState.safePathSelected = !gameState.safePathSelected;
+    setFeedback(
+      gameState.safePathSelected
+        ? "SAFE DETOUR SELECTED · LONGER ROUTE, CLEAR OF SPORE POCKETS"
+        : "MAIN SWITCHBACK ROUTE SELECTED",
+      "select",
+    );
+    return true;
   }
 
   function selectNode(nodeId) {
@@ -945,7 +1108,10 @@
     if (!load) return false;
     gameState.selectedLoadId = load.id;
     gameState.chuteTargets.selected = load.targetChute;
-    setFeedback(`CARGO ${String(gameState.loads.indexOf(load) + 1).padStart(2, "0")} SELECTED`, "select");
+    setFeedback(
+      `${load.typeLabel} CARGO ${String(gameState.loads.indexOf(load) + 1).padStart(2, "0")} SELECTED`,
+      "select",
+    );
     return true;
   }
 
@@ -1025,7 +1191,7 @@
 
       for (const load of gameState.loads) {
         const route = getLoadRoute(gameState.loadProgress, null, load.targetChute);
-        const crossingSeconds = getRouteLength(route) / (LOAD_SPEED * alignmentFactor)
+        const crossingSeconds = getRouteLength(route) / (load.speed * alignmentFactor)
           + load.delaySeconds
           + SPORE_DISPATCH_BUFFER_SECONDS;
         const safeWindow = getChuteSafeWindow(load.targetChute);
@@ -1046,8 +1212,19 @@
     node.mechanismActive = true;
     gameState.mechanismsActivated += 1;
     const toNodeIndex = isLastNode ? null : gameState.loadProgress + 1;
-    const sharedRoute = isLastNode ? null : getLoadRoute(gameState.loadProgress, toNodeIndex, null);
+    const useSafeDetour = gameState.currentLevel === 2
+      && gameState.loadProgress === 1
+      && gameState.safePathSelected;
+    const sharedRoute = isLastNode
+      ? null
+      : getLoadRoute(gameState.loadProgress, toNodeIndex, null, useSafeDetour);
     const lateralOffset = alignment.rollError * 2.5;
+    if (largestError === 0) gameState.perfectAlignments += 1;
+    gameState.rewardPoints += Math.round(10 * (1 - largestError / getAlignmentTolerance()));
+    if (useSafeDetour) {
+      gameState.safePathUsed = true;
+      gameState.safePathSelected = false;
+    }
     if (gameState.currentLevel === 1) gameState.objectives.tutorial.alignedNodes += 1;
     gameState.loads.forEach((load, index) => {
       const route = isLastNode
@@ -1068,8 +1245,8 @@
         routeLength,
         distance: 0,
         fromNodeIndex: gameState.loadProgress,
-        delaySeconds: LOAD_LAYOUT[index].delaySeconds,
-        speed: LOAD_SPEED,
+        delaySeconds: load.delaySeconds,
+        speed: load.speed,
         alignmentFactor,
         speedMultiplier: 1,
         laneOffset: load.laneOffset + lateralOffset,
@@ -1089,7 +1266,9 @@
     };
     updateSupplyFlow();
     setFeedback(
-      isLastNode
+      useSafeDetour
+        ? "SAFE DETOUR · LOADS MOVING CLEAR OF SPORE POCKETS"
+        : isLastNode
         ? gameState.currentLevel === 1
           ? "BALANCED · FOLLOW THE GLOW TO OUTPUT A"
           : `BALANCED · CARGO 01 → ${gameState.loads[0].targetChute} / 02 → ${gameState.loads[1].targetChute}`
@@ -1173,6 +1352,25 @@
     }
 
     if (!canAcceptInput()) return;
+
+    const bonusPosition = gameState.bonusSupply.position;
+    if (!gameState.bonusSupply.collected
+      && isInsidePointerTarget(point, {
+        x: bonusPosition.x - 12,
+        y: bonusPosition.y - 12,
+        width: 24,
+        height: 24,
+      })) {
+      collectBonusSupply();
+      event.preventDefault();
+      return;
+    }
+
+    if (gameState.safePathUnlocked && isInsidePointerTarget(point, SAFE_PATH_HIT_AREA)) {
+      toggleSafePath();
+      event.preventDefault();
+      return;
+    }
 
     if (isInsidePointerTarget(point, MECHANISM_BUTTON)) {
       activateMechanism();
@@ -1259,6 +1457,16 @@
     }
     if (key === "r") {
       resetGame();
+      event.preventDefault();
+      return;
+    }
+    if (key === "f") {
+      collectBonusSupply();
+      event.preventDefault();
+      return;
+    }
+    if (key === "h") {
+      toggleSafePath();
       event.preventDefault();
       return;
     }
@@ -1449,11 +1657,17 @@
     context.shadowBlur = 0;
   }
 
-  function drawHyphae(points, alpha = 1) {
+  function drawHyphae(points, alpha = 1, palette = null) {
     context.save();
     context.lineCap = "round";
     context.lineJoin = "round";
     const smoothPoints = smoothRoutePoints(points);
+    const colors = palette || {
+      outer: "#63bd7d",
+      inner: "#9be9a2",
+      core: "rgba(219, 255, 189, 0.72)",
+      glow: "#91e59a",
+    };
     const stroke = (color, lineWidth, blur, opacity) => {
       context.beginPath();
       context.moveTo(smoothPoints[0][0], smoothPoints[0][1]);
@@ -1463,13 +1677,13 @@
       context.strokeStyle = color;
       context.lineWidth = lineWidth;
       context.globalAlpha = opacity;
-      context.shadowColor = "#91e59a";
+      context.shadowColor = colors.glow;
       context.shadowBlur = blur;
       context.stroke();
     };
-    stroke("#63bd7d", 9, 15, alpha * 0.24);
-    stroke("#9be9a2", 2.5, 9, alpha * 0.92);
-    stroke("rgba(219, 255, 189, 0.72)", 0.8, 0, alpha);
+    stroke(colors.outer, 9, 15, alpha * 0.24);
+    stroke(colors.inner, 2.5, 9, alpha * 0.92);
+    stroke(colors.core, 0.8, 0, alpha);
     context.restore();
   }
 
@@ -1885,7 +2099,7 @@
       context.fillStyle = "#b9d39f";
       context.font = "600 7px 'Segoe UI', sans-serif";
       context.fillText(
-        `CARGO ${String(gameState.loads.indexOf(selectedLoad) + 1).padStart(2, "0")} → OUTPUT ${selectedLoad.targetChute}`,
+        `${selectedLoad.typeLabel} ${String(gameState.loads.indexOf(selectedLoad) + 1).padStart(2, "0")} → OUTPUT ${selectedLoad.targetChute} · ${getLoadUnits(selectedLoad)}U`,
         panel.x + 14,
         panel.y + 174,
       );
@@ -2017,13 +2231,13 @@
     const { x, y } = load.position;
     const color = load.status === "at-risk" || load.status === "failed" || load.status === "stopped"
       ? "#f1a46e"
-      : load.status === "delivered" ? "#d6f1b5" : "#b4e99e";
+      : load.status === "delivered" ? "#d6f1b5" : load.typeColor;
 
     context.save();
     if (load.id === gameState.selectedLoadId && gameState.currentLevel !== 1) {
       context.beginPath();
       context.arc(x, y, load.radius + 5, 0, Math.PI * 2);
-      context.strokeStyle = "#e5f4b7";
+      context.strokeStyle = load.typeColor;
       context.lineWidth = 1;
       context.shadowColor = "#c8edaa";
       context.shadowBlur = 8;
@@ -2038,11 +2252,22 @@
     context.stroke();
 
     context.beginPath();
-    context.moveTo(x, y - 5);
-    context.lineTo(x + 4, y);
-    context.lineTo(x, y + 5);
-    context.lineTo(x - 4, y);
-    context.closePath();
+    if (load.type === "heavy") {
+      context.moveTo(x - 5, y - 3);
+      context.lineTo(x - 2, y - 5);
+      context.lineTo(x + 3, y - 4);
+      context.lineTo(x + 5, y);
+      context.lineTo(x + 3, y + 4);
+      context.lineTo(x - 2, y + 5);
+      context.lineTo(x - 5, y + 2);
+      context.closePath();
+    } else {
+      context.moveTo(x, y - 5);
+      context.lineTo(x + 4, y);
+      context.lineTo(x, y + 5);
+      context.lineTo(x - 4, y);
+      context.closePath();
+    }
     context.fillStyle = color;
     context.shadowColor = color;
     context.shadowBlur = load.status === "at-risk" ? 11 : 7;
@@ -2050,6 +2275,47 @@
     context.fillStyle = "#e3eccd";
     context.font = "600 7px 'Segoe UI', sans-serif";
     context.fillText(String(index + 1).padStart(2, "0"), x + 6, y - 3);
+    if (load.bonusUnits > 0) {
+      context.fillStyle = "#f3d982";
+      context.font = "700 6px 'Segoe UI', sans-serif";
+      context.fillText(`+${load.bonusUnits}U`, x + 8, y + 7);
+    }
+    context.restore();
+  }
+
+  function drawBonusSupply(time) {
+    if (gameState.bonusSupply.collected) return;
+    const { x, y } = gameState.bonusSupply.position;
+    const pulse = reducedMotion.matches ? 0 : Math.sin(time * 3) * 1.5;
+
+    context.save();
+    context.beginPath();
+    context.arc(x, y, 13 + pulse, 0, Math.PI * 2);
+    context.fillStyle = "rgba(230, 193, 111, 0.1)";
+    context.shadowColor = "#e7d17c";
+    context.shadowBlur = 12;
+    context.fill();
+    context.shadowBlur = 0;
+    context.strokeStyle = "rgba(244, 224, 153, 0.82)";
+    context.lineWidth = 1;
+    context.setLineDash([2, 2]);
+    context.stroke();
+    context.setLineDash([]);
+
+    for (const [offsetX, offsetY, radius] of [[-4, 1, 2], [0, -3, 2.6], [4, 1, 2]]) {
+      context.beginPath();
+      context.arc(x + offsetX, y + offsetY, radius, 0, Math.PI * 2);
+      context.fillStyle = "#f4d982";
+      context.shadowColor = "#e7d17c";
+      context.shadowBlur = 8;
+      context.fill();
+    }
+    context.shadowBlur = 0;
+    context.fillStyle = "#f3e5a5";
+    context.font = "700 7px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(`BONUS +${gameState.bonusSupply.units}U · F`, x, y - 17);
+    context.textAlign = "start";
     context.restore();
   }
 
@@ -2074,10 +2340,7 @@
     if (reason.startsWith("LOAD COLLISION")) return "Loads collided; both cargos stopped safely.";
     if (reason.startsWith("TIME LIMIT")) return `The ${LEVEL_TWO_TIME_LIMIT_SECONDS}-second delivery window expired.`;
     if (reason.startsWith("TUTORIAL")) return "Cargo left the safe route; adjust carefully and try again.";
-    if (reason.includes("exceeded the")) {
-      const load = reason.split(" ")[0] || "Cargo";
-      return `${load} exceeded the ±${getAlignmentTolerance()}° balance limit.`;
-    }
+    if (reason.includes("exceeded the")) return reason.replace(" All movement stopped.", ".");
     return "The route could not be completed safely.";
   }
 
@@ -2089,6 +2352,42 @@
     context.fillStyle = complete ? "#c8edaa" : "#efb980";
     context.textAlign = "right";
     context.fillText(value, x + width, y);
+    context.textAlign = "start";
+  }
+
+  function drawResultRewards(cardX, y, cardWidth) {
+    const earned = gameState.achievements;
+    context.textAlign = "left";
+    context.fillStyle = "#e3d38e";
+    context.font = "700 8px 'Segoe UI', sans-serif";
+    context.fillText(`RUN SCORE · ${gameState.rewardPoints} PTS`, cardX + 42, y);
+
+    if (earned.length === 0) {
+      context.fillStyle = "#a9bd92";
+      context.font = "600 7px 'Segoe UI', sans-serif";
+      context.fillText("NO BADGES THIS RUN", cardX + 42, y + 17);
+      context.textAlign = "start";
+      return;
+    }
+
+    const badgeWidth = (cardWidth - 84 - 12) / 3;
+    earned.slice(0, 6).forEach((achievement, index) => {
+      const row = Math.floor(index / 3);
+      const column = index % 3;
+      const x = cardX + 42 + column * (badgeWidth + 6);
+      const badgeY = y + 6 + row * 15;
+      context.beginPath();
+      context.roundRect(x, badgeY, badgeWidth, 12, 4);
+      context.fillStyle = "rgba(98, 112, 62, 0.4)";
+      context.fill();
+      context.strokeStyle = "rgba(227, 211, 142, 0.38)";
+      context.lineWidth = 0.7;
+      context.stroke();
+      context.fillStyle = "#e6d99e";
+      context.font = "600 6px 'Segoe UI', sans-serif";
+      context.textAlign = "center";
+      context.fillText(achievement.label, x + badgeWidth / 2, badgeY + 8.5, badgeWidth - 8);
+    });
     context.textAlign = "start";
   }
 
@@ -2200,6 +2499,8 @@
       );
     }
 
+    drawResultRewards(cardX, cardY + 199, cardWidth);
+
     const buttonY = CONTINUE_BUTTON.y;
     if (continueAvailable) {
       context.beginPath();
@@ -2236,6 +2537,17 @@
       drawHyphae(TUTORIAL_CHUTE_ROUTE, 0.95);
     } else {
       for (const route of ROUTE_LINKS) drawHyphae(route, 0.85);
+      if (gameState.safePathUnlocked) {
+        drawHyphae(SAFE_DETOUR_ROUTE, gameState.safePathSelected ? 0.95 : 0.58, {
+          outer: "#478e91",
+          inner: "#83d1d1",
+          core: "rgba(218, 255, 240, 0.76)",
+          glow: "#85dce0",
+        });
+        context.fillStyle = "#9ce0d4";
+        context.font = "600 7px 'Segoe UI', sans-serif";
+        context.fillText(gameState.safePathSelected ? "SAFE DETOUR · SELECTED" : "SAFE DETOUR · H", 269, 307);
+      }
       drawHyphae(CHUTE_ROUTES.A, getPlannedChuteUnits("A") > 0 ? 0.95 : 0.7);
       drawHyphae(CHUTE_ROUTES.B, getPlannedChuteUnits("B") > 0 ? 0.95 : 0.7);
     }
@@ -2286,6 +2598,7 @@
     }
     gameState.nodes.forEach((node, index) => drawInclinometerNode(node, index, time));
     drawRouteLoads();
+    drawBonusSupply(time);
   }
 
   function drawInstrument() {
@@ -2390,8 +2703,8 @@
     context.textAlign = "center";
     context.fillText(
       gameState.currentLevel === 1
-        ? "1–2 NODE  ·  ARROWS ALIGN  ·  ENTER ADVANCE"
-        : "1–5 NODE  ·  Q/E LOAD  ·  A/B ROUTE  ·  ENTER ADVANCE",
+        ? "1–2 NODE  ·  ARROWS ALIGN  ·  F BONUS  ·  ENTER ADVANCE"
+        : "1–5 NODE  ·  Q/E LOAD  ·  A/B ROUTE  ·  F BONUS  ·  H SAFE PATH  ·  ENTER ADVANCE",
       panelX + panelWidth / 2,
       panelY + 18,
     );
@@ -2464,6 +2777,16 @@
       panel.x + 14,
       panel.y + 100,
     );
+    const loadTypes = gameState.loads.map((load) => load.typeLabel).join(" / ");
+    const bonusSummary = gameState.loads.reduce((total, load) => total + load.bonusUnits, 0);
+    context.fillStyle = "#d4c98f";
+    context.font = "600 7px 'Segoe UI', sans-serif";
+    context.fillText(
+      `${loadTypes}${bonusSummary > 0 ? ` · BONUS +${bonusSummary}U` : ""} · SCORE ${gameState.rewardPoints}`,
+      panel.x + 14,
+      panel.y + 116,
+      panel.width - 28,
+    );
   }
 
   function drawLevelObjectives() {
@@ -2482,7 +2805,7 @@
         : cycle.warningChute
           ? `${cycle.warningChute} BLOOM IN ${cycle.secondsUntilChange.toFixed(1)}S`
           : "BOTH CANES OPEN";
-      const loadStatus = atRisk > 0 ? `${atRisk} AT RISK` : "STABLE ±2°";
+      const loadStatus = atRisk > 0 ? `${atRisk} AT RISK` : "TYPE BALANCE LIMITS";
       const statusText = `${hazardStatus} · ${loadStatus}`;
 
       context.fillStyle = "rgba(6, 16, 12, 0.88)";
