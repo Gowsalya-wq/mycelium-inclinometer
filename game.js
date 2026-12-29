@@ -22,9 +22,13 @@
     { id: "split", label: "OUTPUT JUNCTION", x: 710, y: 134, targetPitch: 0, targetRoll: -2 },
   ];
   const TUTORIAL_NODE_LAYOUT = NODE_LAYOUT.slice(0, 2);
+  const TUTORIAL_ENTRY_ROUTE = [
+    [196, 397], [202, 382], [208, 365], [212, 348], [214, 335], [225, 335],
+    [246, 335], [280, 335], [320, 335], [336, 335], [350, 332], [366, 328], [394, 326],
+  ];
   const ROUTE_LINKS = [
-    [[196, 397], [202, 382], [208, 365], [212, 348], [214, 335], [225, 335], [246, 335], [280, 335], [320, 335], [336, 335], [350, 332], [366, 328], [394, 326]],
-    [[394, 326], [398, 310], [402, 292], [404, 278], [404, 269], [418, 269], [446, 269], [478, 269], [500, 269], [510, 267], [518, 262], [523, 255], [524, 247], [521, 240], [515, 235], [506, 232], [492, 230], [474, 227], [454, 222], [434, 215], [414, 207], [397, 200], [380, 200], [364, 200]],
+    TUTORIAL_ENTRY_ROUTE,
+    [[394, 326], [386, 320], [380, 306], [380, 286], [380, 270], [400, 270], [440, 270], [480, 270], [500, 266], [516, 258], [524, 246], [524, 232], [520, 222], [512, 218], [500, 220], [480, 223], [460, 223], [440, 220], [420, 214], [400, 203], [380, 200], [364, 200]],
     [[364, 200], [376, 188], [389, 175], [403, 162], [417, 149], [430, 136], [442, 134], [450, 134], [476, 134], [508, 134], [534, 134], [558, 134]],
     [[558, 134], [578, 134], [603, 134], [630, 134], [656, 134], [684, 134], [710, 134]],
   ];
@@ -119,7 +123,7 @@
       })),
       loads: loadLayout.map((load, index) => ({
         ...load,
-        targetChute: index === 0 ? "A" : "B",
+        targetChute: "A",
         routeIndex: 0,
         position: index === 0 ? { x: 178, y: 408 } : { x: 189, y: 418 },
         status: "stable",
@@ -142,6 +146,7 @@
       },
       supplyThroughput: {
         unitsPerSecond: 0,
+        unitsPerSecondByChute: { A: 0, B: 0 },
         peakUnitsPerSecond: 0,
         totalUnits: totalMaterialUnits,
         deliveredUnits: 0,
@@ -208,18 +213,22 @@
   function updateSupplyFlow() {
     let unitsPerSecond = 0;
     let inTransitUnits = 0;
+    const unitsPerSecondByChute = { A: 0, B: 0 };
     for (const load of gameState.loads) {
       if (!load.movement || load.movement.delaySeconds > 0) continue;
       const movement = load.movement;
       inTransitUnits += load.materialUnits;
-      unitsPerSecond += load.materialUnits
+      const loadRate = load.materialUnits
         * movement.speed
         * movement.alignmentFactor
         * movement.speedMultiplier
         / movement.routeLength;
+      unitsPerSecond += loadRate;
+      unitsPerSecondByChute[load.targetChute] += loadRate;
     }
 
     gameState.supplyThroughput.unitsPerSecond = unitsPerSecond;
+    gameState.supplyThroughput.unitsPerSecondByChute = unitsPerSecondByChute;
     gameState.supplyThroughput.inTransitUnits = inTransitUnits;
     gameState.supplyThroughput.unitsInNetwork = Math.max(
       0,
@@ -1116,6 +1125,7 @@
     const required = gameState.chuteTargets.requirements[target];
     const delivered = gameState.chuteTargets.deliveredUnits[target];
     const planned = getPlannedChuteUnits(target);
+    const flow = gameState.supplyThroughput.unitsPerSecondByChute[target];
     const panelX = x - 42;
     const panelY = 190;
     const panelWidth = 84;
@@ -1134,7 +1144,8 @@
     context.textAlign = "center";
     context.fillText(`DEL ${delivered}/${required}U`, x, panelY + 12);
     context.fillStyle = planned >= required ? "#b9d39f" : "#efb980";
-    context.fillText(`PLAN ${planned}U`, x, panelY + 25);
+    context.font = "600 6px 'Segoe UI', sans-serif";
+    context.fillText(`PLAN ${planned}U · FLOW ${flow.toFixed(1)}/S`, x, panelY + 25);
 
     const barX = panelX + 10;
     const barY = panelY + 30;
@@ -1594,7 +1605,8 @@
       context.fillStyle = "rgba(207, 225, 188, 0.8)";
       context.font = "600 8px 'Segoe UI', sans-serif";
       context.letterSpacing = "1.5px";
-      context.fillText("SWITCHBACK", 403, 239);
+      context.fillText("STEEP SWITCHBACK", 405, 239);
+      context.fillText("SPLIT CANES", 635, 188);
       context.letterSpacing = "0px";
     } else {
       context.fillStyle = "rgba(207, 225, 188, 0.8)";
@@ -1745,9 +1757,52 @@
   }
 
   function drawLevelObjectives() {
-    if (gameState.currentLevel !== 1) return;
-
     const panel = LEVEL_OBJECTIVES_PANEL;
+    if (gameState.currentLevel === 2) {
+      const requiredA = gameState.chuteTargets.requirements.A;
+      const requiredB = gameState.chuteTargets.requirements.B;
+      const deliveredA = gameState.chuteTargets.deliveredUnits.A;
+      const deliveredB = gameState.chuteTargets.deliveredUnits.B;
+      const plannedA = getPlannedChuteUnits("A");
+      const plannedB = getPlannedChuteUnits("B");
+      const atRisk = gameState.loads.filter((load) => load.status === "at-risk" || load.status === "failed").length;
+      const loadStatus = atRisk > 0 ? `${atRisk} LOAD AT RISK` : "LOADS STABLE · ±2°";
+
+      context.fillStyle = "rgba(6, 16, 12, 0.88)";
+      context.strokeStyle = "rgba(169, 190, 132, 0.34)";
+      context.lineWidth = 1;
+      context.beginPath();
+      context.roundRect(panel.x, panel.y, panel.width, panel.height, 8);
+      context.fill();
+      context.stroke();
+
+      context.fillStyle = "#a9bd92";
+      context.font = "600 7px 'Segoe UI', sans-serif";
+      context.fillText("LEVEL 2 · STEEP SWITCHBACK / SPLIT CANES", panel.x + 12, panel.y + 12);
+      context.textAlign = "right";
+      context.fillText(loadStatus, panel.x + panel.width - 12, panel.y + 12);
+      context.textAlign = "start";
+
+      context.fillStyle = "#d4e4c2";
+      context.font = "600 7px 'Segoe UI', sans-serif";
+      context.fillText(`OUTPUT A · ${deliveredA}/${requiredA}U · PLAN ${plannedA}U`, panel.x + 12, panel.y + 25);
+      context.fillText(`OUTPUT B · ${deliveredB}/${requiredB}U · PLAN ${plannedB}U`, panel.x + 216, panel.y + 25);
+
+      const barWidth = 183;
+      context.fillStyle = "rgba(133, 157, 121, 0.24)";
+      context.fillRect(panel.x + 12, panel.y + 34, barWidth, 5);
+      context.fillRect(panel.x + 216, panel.y + 34, panel.width - 228, 5);
+      context.fillStyle = "#a8cf88";
+      context.fillRect(panel.x + 12, panel.y + 34, barWidth * Math.min(deliveredA / requiredA, 1), 5);
+      context.fillRect(
+        panel.x + 216,
+        panel.y + 34,
+        (panel.width - 228) * Math.min(deliveredB / requiredB, 1),
+        5,
+      );
+      return;
+    }
+
     const tutorial = gameState.objectives.tutorial;
     const activeNode = gameState.nodes[gameState.loadProgress];
     let prompt;
