@@ -53,6 +53,15 @@
     { id: "load-02", radius: 4, laneOffset: 9, delaySeconds: 0.32, materialUnits: 10 },
   ];
   const CHUTE_REQUIREMENTS = { A: 10, B: 10 };
+  const SPORE_BLOOM_SECONDS = 5;
+  const SPORE_CLEAR_SECONDS = 4;
+  const SPORE_WARNING_SECONDS = 3;
+  const SPORE_A_BLOOM_END = SPORE_WARNING_SECONDS + SPORE_BLOOM_SECONDS;
+  const SPORE_B_WARNING_START = SPORE_A_BLOOM_END;
+  const SPORE_B_BLOOM_START = SPORE_B_WARNING_START + SPORE_WARNING_SECONDS;
+  const SPORE_B_BLOOM_END = SPORE_B_BLOOM_START + SPORE_BLOOM_SECONDS;
+  const SPORE_CYCLE_SECONDS = SPORE_B_BLOOM_END + SPORE_CLEAR_SECONDS;
+  const SPORE_DISPATCH_BUFFER_SECONDS = 0.5;
   const MAX_FLOW_UNITS_PER_SECOND = 50;
   const LOAD_SPEED = 210;
   const LOAD_COLLISION_SLOWDOWN = 0.55;
@@ -62,6 +71,7 @@
   const DEAD_END_SECTIONS = [
     {
       id: "spore-pocket-a",
+      chute: "A",
       label: "DORMANT SPORES · DEAD END",
       points: [[338, 239], [338, 250], [326, 261], [314, 267]],
       collisionBounds: { x: 304, y: 257, width: 20, height: 20 },
@@ -71,6 +81,7 @@
     },
     {
       id: "spore-pocket-b",
+      chute: "B",
       label: "DORMANT SPORES · DEAD END",
       points: [[492, 174], [492, 182], [480, 193], [470, 196]],
       collisionBounds: { x: 460, y: 186, width: 20, height: 20 },
@@ -159,6 +170,15 @@
         deliveredUnits: { A: 0, B: 0 },
         selected: "A",
       },
+      sporeCycle: level === 2
+        ? {
+          phase: "warning",
+          warningChute: "A",
+          blockedChute: null,
+          secondsUntilChange: SPORE_WARNING_SECONDS,
+          cycleSeconds: 0,
+        }
+        : null,
       objectives: level === 1
         ? { tutorial: { alignedNodes: 0, safeMoves: 0, delivered: false, status: "in_progress" } }
         : { supply: { status: "pending", requirements: { ...requirements } } },
@@ -206,8 +226,64 @@
 
     gameState.timers.elapsedSeconds += deltaSeconds;
     gameState.timers.levelElapsedSeconds += deltaSeconds;
+    updateSporeCycle();
     advanceLoads(deltaSeconds);
     updateSupplyFlow();
+  }
+
+  function updateSporeCycle() {
+    if (gameState.currentLevel !== 2) return;
+    const cycleSeconds = gameState.timers.levelElapsedSeconds % SPORE_CYCLE_SECONDS;
+    let phase;
+    let warningChute = null;
+    let blockedChute = null;
+    let secondsUntilChange;
+
+    if (cycleSeconds < SPORE_WARNING_SECONDS) {
+      phase = "warning";
+      warningChute = "A";
+      secondsUntilChange = SPORE_WARNING_SECONDS - cycleSeconds;
+    } else if (cycleSeconds < SPORE_A_BLOOM_END) {
+      phase = "bloom";
+      blockedChute = "A";
+      secondsUntilChange = SPORE_A_BLOOM_END - cycleSeconds;
+    } else if (cycleSeconds < SPORE_B_BLOOM_START) {
+      phase = "warning";
+      warningChute = "B";
+      secondsUntilChange = SPORE_B_BLOOM_START - cycleSeconds;
+    } else if (cycleSeconds < SPORE_B_BLOOM_END) {
+      phase = "bloom";
+      blockedChute = "B";
+      secondsUntilChange = SPORE_B_BLOOM_END - cycleSeconds;
+    } else {
+      phase = "clear";
+      secondsUntilChange = SPORE_CYCLE_SECONDS - cycleSeconds;
+    }
+
+    gameState.sporeCycle = {
+      phase,
+      warningChute,
+      blockedChute,
+      secondsUntilChange,
+      cycleSeconds,
+    };
+  }
+
+  function getChuteSafeWindow(chute) {
+    if (gameState.currentLevel !== 2) return Infinity;
+    const cycle = gameState.sporeCycle;
+    if (cycle.blockedChute === chute) return 0;
+    if (chute === "A") {
+      return cycle.cycleSeconds < SPORE_WARNING_SECONDS
+        ? cycle.secondsUntilChange
+        : SPORE_CYCLE_SECONDS + SPORE_WARNING_SECONDS - cycle.cycleSeconds;
+    }
+    if (cycle.cycleSeconds >= SPORE_B_WARNING_START && cycle.cycleSeconds < SPORE_B_BLOOM_START) {
+      return cycle.secondsUntilChange;
+    }
+    return cycle.cycleSeconds < SPORE_B_BLOOM_START
+      ? SPORE_B_BLOOM_START - cycle.cycleSeconds
+      : SPORE_CYCLE_SECONDS + SPORE_B_BLOOM_START - cycle.cycleSeconds;
   }
 
   function updateSupplyFlow() {
@@ -426,9 +502,14 @@
         y: point.y + point.normalY * movement.laneOffset,
       };
 
-      const deadEnd = gameState.currentLevel === 1 ? null : DEAD_END_SECTIONS.find((section) => (
-        circleIntersectsPlatform({ ...load.position, radius: load.radius }, section.collisionBounds)
-      ));
+      const deadEnd = gameState.currentLevel !== 2
+        || movement.toNodeIndex !== null
+        || gameState.sporeCycle.blockedChute !== load.targetChute
+        ? null
+        : DEAD_END_SECTIONS.find((section) => (
+          section.chute === load.targetChute
+            && circleIntersectsPlatform({ ...load.position, radius: load.radius }, section.collisionBounds)
+        ));
       if (deadEnd) {
         stopAtDeadEnd(load, deadEnd);
         return;
@@ -631,17 +712,48 @@
       return false;
     }
 
-    node.mechanismActive = true;
-    gameState.mechanismsActivated += 1;
     const isLastNode = gameState.loadProgress === gameState.nodes.length - 1;
-    const toNodeIndex = isLastNode ? null : gameState.loadProgress + 1;
-    const sharedRoute = isLastNode ? null : getLoadRoute(gameState.loadProgress, toNodeIndex, null);
-    const lateralOffset = alignment.rollError * 2.5;
     const largestError = Math.max(Math.abs(alignment.pitchError), Math.abs(alignment.rollError));
     const alignmentFactor = Math.max(
       0.5,
       1 - largestError / (ALIGNMENT_TOLERANCE_DEGREES * 2),
     );
+    if (gameState.currentLevel === 2 && isLastNode) {
+      const unmetTargets = Object.entries(gameState.chuteTargets.requirements)
+        .filter(([target, required]) => getPlannedChuteUnits(target) < required);
+      if (unmetTargets.length > 0) {
+        const targetSummary = Object.entries(gameState.chuteTargets.requirements)
+          .map(([target, required]) => `${target} ${getPlannedChuteUnits(target)}/${required}U`)
+          .join(" · ");
+        setFeedback(`BALANCE BOTH CANES BEFORE RELEASE · ${targetSummary}`, "warning");
+        return false;
+      }
+
+      for (const load of gameState.loads) {
+        const route = getLoadRoute(gameState.loadProgress, null, load.targetChute);
+        const crossingSeconds = getRouteLength(route) / (LOAD_SPEED * alignmentFactor)
+          + load.delaySeconds
+          + SPORE_DISPATCH_BUFFER_SECONDS;
+        const safeWindow = getChuteSafeWindow(load.targetChute);
+        if (safeWindow < crossingSeconds) {
+          if (safeWindow === 0) {
+            setFeedback(`SPORE BLOOM · OUTPUT ${load.targetChute} CLOSED · REST AT SPLIT`, "warning");
+          } else {
+            setFeedback(
+              `OUTPUT ${load.targetChute} BLOOM IN ${safeWindow.toFixed(1)}S · WAIT FOR SAFE WINDOW`,
+              "warning",
+            );
+          }
+          return false;
+        }
+      }
+    }
+
+    node.mechanismActive = true;
+    gameState.mechanismsActivated += 1;
+    const toNodeIndex = isLastNode ? null : gameState.loadProgress + 1;
+    const sharedRoute = isLastNode ? null : getLoadRoute(gameState.loadProgress, toNodeIndex, null);
+    const lateralOffset = alignment.rollError * 2.5;
     if (gameState.currentLevel === 1) gameState.objectives.tutorial.alignedNodes += 1;
     gameState.loads.forEach((load, index) => {
       const route = isLastNode
@@ -1126,16 +1238,26 @@
     const delivered = gameState.chuteTargets.deliveredUnits[target];
     const planned = getPlannedChuteUnits(target);
     const flow = gameState.supplyThroughput.unitsPerSecondByChute[target];
+    const cycle = gameState.sporeCycle;
+    const availability = cycle.blockedChute === target
+      ? "CLOSED · REST AT SPLIT"
+      : cycle.warningChute === target
+        ? `BLOOM IN ${cycle.secondsUntilChange.toFixed(1)}S`
+        : "OPEN";
     const panelX = x - 42;
     const panelY = 190;
     const panelWidth = 84;
     const selected = gameState.loads.find((load) => load.id === gameState.selectedLoadId)?.targetChute === target;
 
     context.fillStyle = "rgba(6, 16, 12, 0.88)";
-    context.strokeStyle = selected ? "rgba(190, 233, 159, 0.78)" : "rgba(169, 190, 132, 0.34)";
+    context.strokeStyle = cycle.blockedChute === target
+      ? "rgba(228, 142, 166, 0.88)"
+      : cycle.warningChute === target
+        ? "rgba(239, 185, 128, 0.82)"
+        : selected ? "rgba(190, 233, 159, 0.78)" : "rgba(169, 190, 132, 0.34)";
     context.lineWidth = 1;
     context.beginPath();
-    context.roundRect(panelX, panelY, panelWidth, 38, 6);
+    context.roundRect(panelX, panelY, panelWidth, 42, 6);
     context.fill();
     context.stroke();
 
@@ -1146,9 +1268,13 @@
     context.fillStyle = planned >= required ? "#b9d39f" : "#efb980";
     context.font = "600 6px 'Segoe UI', sans-serif";
     context.fillText(`PLAN ${planned}U · FLOW ${flow.toFixed(1)}/S`, x, panelY + 25);
+    context.fillStyle = cycle.blockedChute === target
+      ? "#efb980"
+      : cycle.warningChute === target ? "#f1d3a6" : "#a8cf88";
+    context.fillText(availability, x, panelY + 35);
 
     const barX = panelX + 10;
-    const barY = panelY + 30;
+    const barY = panelY + 39;
     const barWidth = panelWidth - 20;
     context.fillStyle = "rgba(133, 157, 121, 0.24)";
     context.fillRect(barX, barY, barWidth, 3);
@@ -1397,6 +1523,14 @@
       const bounds = section.collisionBounds;
       const centerX = bounds.x + bounds.width / 2;
       const centerY = bounds.y + bounds.height / 2;
+      const active = gameState.sporeCycle.blockedChute === section.chute;
+      const warning = gameState.sporeCycle.warningChute === section.chute;
+      const sporeColor = active ? "#f0789c" : warning ? "#f1c47f" : "#b27a9d";
+      const label = active
+        ? `OUTPUT ${section.chute} CLOSED · SPORE BLOOM`
+        : warning
+          ? `OUTPUT ${section.chute} BLOOM WARNING`
+          : `SPORE DEAD END · ${section.chute}`;
 
       context.save();
       context.beginPath();
@@ -1404,17 +1538,21 @@
       for (let index = 1; index < section.points.length; index += 1) {
         context.lineTo(section.points[index][0], section.points[index][1]);
       }
-      context.strokeStyle = "rgba(133, 87, 119, 0.45)";
+      context.strokeStyle = active
+        ? "rgba(240, 120, 156, 0.8)"
+        : warning ? "rgba(241, 196, 127, 0.7)" : "rgba(133, 87, 119, 0.45)";
       context.lineWidth = 6;
       context.stroke();
-      context.strokeStyle = "rgba(214, 143, 166, 0.76)";
+      context.strokeStyle = active ? "#f0789c" : warning ? "#f1c47f" : "rgba(214, 143, 166, 0.76)";
       context.lineWidth = 1.5;
       context.setLineDash([4, 3]);
       context.stroke();
       context.setLineDash([]);
 
       const haze = context.createRadialGradient(centerX, centerY, 2, centerX, centerY, 25);
-      haze.addColorStop(0, "rgba(185, 102, 143, 0.3)");
+      haze.addColorStop(0, active
+        ? "rgba(240, 120, 156, 0.38)"
+        : warning ? "rgba(241, 196, 127, 0.34)" : "rgba(185, 102, 143, 0.3)");
       haze.addColorStop(1, "rgba(91, 48, 77, 0)");
       context.fillStyle = haze;
       context.fillRect(centerX - 25, centerY - 25, 50, 50);
@@ -1423,7 +1561,7 @@
       context.roundRect(bounds.x - 3, bounds.y - 3, bounds.width + 6, bounds.height + 6, 5);
       context.fillStyle = "rgba(54, 28, 48, 0.78)";
       context.fill();
-      context.strokeStyle = "#dc9aab";
+      context.strokeStyle = active ? "#f0789c" : warning ? "#f1c47f" : "#dc9aab";
       context.lineWidth = 1.5;
       context.setLineDash([3, 2]);
       context.stroke();
@@ -1440,18 +1578,18 @@
       for (const [x, y, radius] of section.spores) {
         context.beginPath();
         context.arc(x, y + Math.sin(time * 2 + x) * 1.5, radius, 0, Math.PI * 2);
-        context.fillStyle = "#e6aec2";
-        context.shadowColor = "#d77da8";
-        context.shadowBlur = 7;
+        context.fillStyle = sporeColor;
+        context.shadowColor = sporeColor;
+        context.shadowBlur = active ? 12 : warning ? 9 : 7;
         context.fill();
         context.shadowBlur = 0;
       }
 
-      context.fillStyle = "#e2adbd";
+      context.fillStyle = active ? "#f0789c" : warning ? "#f1c47f" : "#e2adbd";
       context.font = "600 7px 'Segoe UI', sans-serif";
       context.letterSpacing = "0.8px";
       context.textAlign = "center";
-      context.fillText(section.label, section.labelX, section.labelY);
+      context.fillText(label, section.labelX, section.labelY);
       context.textAlign = "start";
       context.letterSpacing = "0px";
       context.restore();
@@ -1766,7 +1904,14 @@
       const plannedA = getPlannedChuteUnits("A");
       const plannedB = getPlannedChuteUnits("B");
       const atRisk = gameState.loads.filter((load) => load.status === "at-risk" || load.status === "failed").length;
-      const loadStatus = atRisk > 0 ? `${atRisk} LOAD AT RISK` : "LOADS STABLE · ±2°";
+      const cycle = gameState.sporeCycle;
+      const hazardStatus = cycle.blockedChute
+        ? `${cycle.blockedChute} CLOSED · REST AT SPLIT`
+        : cycle.warningChute
+          ? `${cycle.warningChute} BLOOM IN ${cycle.secondsUntilChange.toFixed(1)}S`
+          : "BOTH CANES OPEN";
+      const loadStatus = atRisk > 0 ? `${atRisk} AT RISK` : "STABLE ±2°";
+      const statusText = `${hazardStatus} · ${loadStatus}`;
 
       context.fillStyle = "rgba(6, 16, 12, 0.88)";
       context.strokeStyle = "rgba(169, 190, 132, 0.34)";
@@ -1780,7 +1925,7 @@
       context.font = "600 7px 'Segoe UI', sans-serif";
       context.fillText("LEVEL 2 · STEEP SWITCHBACK / SPLIT CANES", panel.x + 12, panel.y + 12);
       context.textAlign = "right";
-      context.fillText(loadStatus, panel.x + panel.width - 12, panel.y + 12);
+      context.fillText(statusText, panel.x + panel.width - 12, panel.y + 12);
       context.textAlign = "start";
 
       context.fillStyle = "#d4e4c2";
