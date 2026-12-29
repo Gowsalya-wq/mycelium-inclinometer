@@ -51,6 +51,26 @@
   const ROUTE_HAZARDS = [
     { id: "thorn-snag", x: 541, y: 253, radius: 4 },
   ];
+  const DEAD_END_SECTIONS = [
+    {
+      id: "spore-pocket-a",
+      label: "DORMANT SPORES · DEAD END",
+      points: [[338, 239], [338, 250], [326, 261], [314, 267]],
+      collisionBounds: { x: 304, y: 257, width: 20, height: 20 },
+      labelX: 285,
+      labelY: 307,
+      spores: [[310, 263, 2], [317, 270, 2.5], [309, 274, 1.5]],
+    },
+    {
+      id: "spore-pocket-b",
+      label: "DORMANT SPORES · DEAD END",
+      points: [[492, 174], [492, 182], [480, 193], [470, 196]],
+      collisionBounds: { x: 460, y: 186, width: 20, height: 20 },
+      labelX: 533,
+      labelY: 200,
+      spores: [[465, 191, 2], [472, 199, 2.5], [465, 204, 1.5]],
+    },
+  ];
   const NODE_PANEL = { x: 704, y: 232, width: 230, height: 195 };
   const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 112 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
@@ -298,6 +318,19 @@
     setGameOutcome("lost");
   }
 
+  function stopAtDeadEnd(load, section) {
+    if (gameState.outcome !== null) return;
+    load.status = "failed";
+    gameState.failureReason = `DEAD END BLOCKED · ${section.id.toUpperCase()}. Load stopped; no delivery counted.`;
+    for (const cargo of gameState.loads) {
+      if (cargo !== load && cargo.movement) cargo.status = "stopped";
+      cargo.movement = null;
+    }
+    gameState.loadTransfer = null;
+    gameState.supplyThroughput.unitsPerSecond = 0;
+    setGameOutcome("lost");
+  }
+
   function applyLoadImpact(load, movement) {
     const direction = movement.laneOffset >= 0 ? 1 : -1;
     load.balance.rollError += direction * 1.25;
@@ -345,6 +378,17 @@
         x: point.x + point.normalX * movement.laneOffset,
         y: point.y + point.normalY * movement.laneOffset,
       };
+
+      const deadEnd = DEAD_END_SECTIONS.find((section) => (
+        circleIntersectsPlatform(
+          { ...load.position, radius: load.radius },
+          section.collisionBounds,
+        )
+      ));
+      if (deadEnd) {
+        stopAtDeadEnd(load, deadEnd);
+        return;
+      }
 
       for (const hazard of ROUTE_HAZARDS) {
         if (movement.hitHazards.includes(hazard.id)) continue;
@@ -1261,6 +1305,72 @@
     }
   }
 
+  function drawDeadEndSections(time) {
+    for (const section of DEAD_END_SECTIONS) {
+      const bounds = section.collisionBounds;
+      const centerX = bounds.x + bounds.width / 2;
+      const centerY = bounds.y + bounds.height / 2;
+
+      context.save();
+      context.beginPath();
+      context.moveTo(section.points[0][0], section.points[0][1]);
+      for (let index = 1; index < section.points.length; index += 1) {
+        context.lineTo(section.points[index][0], section.points[index][1]);
+      }
+      context.strokeStyle = "rgba(133, 87, 119, 0.45)";
+      context.lineWidth = 6;
+      context.stroke();
+      context.strokeStyle = "rgba(214, 143, 166, 0.76)";
+      context.lineWidth = 1.5;
+      context.setLineDash([4, 3]);
+      context.stroke();
+      context.setLineDash([]);
+
+      const haze = context.createRadialGradient(centerX, centerY, 2, centerX, centerY, 25);
+      haze.addColorStop(0, "rgba(185, 102, 143, 0.3)");
+      haze.addColorStop(1, "rgba(91, 48, 77, 0)");
+      context.fillStyle = haze;
+      context.fillRect(centerX - 25, centerY - 25, 50, 50);
+
+      context.beginPath();
+      context.roundRect(bounds.x - 3, bounds.y - 3, bounds.width + 6, bounds.height + 6, 5);
+      context.fillStyle = "rgba(54, 28, 48, 0.78)";
+      context.fill();
+      context.strokeStyle = "#dc9aab";
+      context.lineWidth = 1.5;
+      context.setLineDash([3, 2]);
+      context.stroke();
+      context.setLineDash([]);
+      context.beginPath();
+      context.moveTo(bounds.x + 4, bounds.y + 4);
+      context.lineTo(bounds.x + bounds.width - 4, bounds.y + bounds.height - 4);
+      context.moveTo(bounds.x + bounds.width - 4, bounds.y + 4);
+      context.lineTo(bounds.x + 4, bounds.y + bounds.height - 4);
+      context.strokeStyle = "#e3a9b5";
+      context.lineWidth = 1.5;
+      context.stroke();
+
+      for (const [x, y, radius] of section.spores) {
+        context.beginPath();
+        context.arc(x, y + Math.sin(time * 2 + x) * 1.5, radius, 0, Math.PI * 2);
+        context.fillStyle = "#e6aec2";
+        context.shadowColor = "#d77da8";
+        context.shadowBlur = 7;
+        context.fill();
+        context.shadowBlur = 0;
+      }
+
+      context.fillStyle = "#e2adbd";
+      context.font = "600 7px 'Segoe UI', sans-serif";
+      context.letterSpacing = "0.8px";
+      context.textAlign = "center";
+      context.fillText(section.label, section.labelX, section.labelY);
+      context.textAlign = "start";
+      context.letterSpacing = "0px";
+      context.restore();
+    }
+  }
+
   function drawPlumbLoad(load, index) {
     const { x, y } = load.position;
     const color = load.status === "at-risk" || load.status === "failed" || load.status === "stopped"
@@ -1313,11 +1423,15 @@
 
     const shortDelivery = gameState.failureReason
       && gameState.failureReason.startsWith("SHORT DELIVERY");
+    const deadEndFailure = gameState.failureReason
+      && gameState.failureReason.startsWith("DEAD END");
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
     context.textAlign = "center";
     context.fillText(
-      gameState.outcome === "won" ? "GROVE STABLE" : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
+      gameState.outcome === "won"
+        ? "GROVE STABLE"
+        : deadEndFailure ? "DEAD END BLOCKED" : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
       WORLD_WIDTH / 2,
       cardY + 58,
     );
@@ -1368,6 +1482,7 @@
     context.letterSpacing = "0px";
 
     drawRouteHazards();
+    drawDeadEndSections(time);
     gameState.nodes.forEach((node, index) => drawInclinometerNode(node, index, time));
     drawRouteLoads();
   }
