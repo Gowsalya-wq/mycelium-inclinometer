@@ -87,6 +87,7 @@
         routeIndex: 0,
         position: index === 0 ? { x: 178, y: 408 } : { x: 189, y: 418 },
         status: "stable",
+        balance: { pitchError: 0, rollError: 0 },
         movement: null,
         plumbOffset: 0,
       })),
@@ -114,6 +115,7 @@
         elapsedSeconds: 0,
         levelElapsedSeconds: 0,
       },
+      failureReason: null,
       outcome: null,
     };
   }
@@ -229,6 +231,36 @@
     return Math.hypot(first.x - second.x, first.y - second.y) < radius;
   }
 
+  function isLoadWithinBalanceLimit(load) {
+    return Math.abs(load.balance.pitchError) <= ALIGNMENT_TOLERANCE_DEGREES
+      && Math.abs(load.balance.rollError) <= ALIGNMENT_TOLERANCE_DEGREES;
+  }
+
+  function stopWithLoadFailure(load) {
+    if (gameState.outcome !== null) return;
+    load.status = "failed";
+    gameState.failureReason = `${load.id.toUpperCase()} exceeded the ±${ALIGNMENT_TOLERANCE_DEGREES}° balance limit. All movement stopped.`;
+    for (const cargo of gameState.loads) {
+      if (cargo !== load && cargo.movement) cargo.status = "stopped";
+      cargo.movement = null;
+    }
+    gameState.loadTransfer = null;
+    gameState.supplyThroughput.unitsPerSecond = 0;
+    setGameOutcome("lost");
+  }
+
+  function applyLoadImpact(load, movement) {
+    const direction = movement.laneOffset >= 0 ? 1 : -1;
+    load.balance.rollError += direction * 1.25;
+    load.plumbOffset = load.balance.rollError * 1.5;
+    load.status = "at-risk";
+    if (!isLoadWithinBalanceLimit(load)) {
+      stopWithLoadFailure(load);
+      return true;
+    }
+    return false;
+  }
+
   function circleIntersectsPlatform(circle, platform) {
     const closestX = Math.max(platform.x, Math.min(circle.x, platform.x + platform.width));
     const closestY = Math.max(platform.y, Math.min(circle.y, platform.y + platform.height));
@@ -241,6 +273,10 @@
     for (const load of gameState.loads) {
       const movement = load.movement;
       if (!movement) continue;
+      if (!isLoadWithinBalanceLimit(load)) {
+        stopWithLoadFailure(load);
+        return;
+      }
 
       let movementDelta = deltaSeconds;
       if (movement.delaySeconds > 0) {
@@ -266,7 +302,7 @@
 
         movement.hitHazards.push(hazard.id);
         movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
-        load.status = "at-risk";
+        if (applyLoadImpact(load, movement)) return;
         setFeedback(`${load.id.toUpperCase()} HIT A ROOT SNAG · SLOWED`, "warning");
       }
 
@@ -274,10 +310,10 @@
         (platform) => circleIntersectsPlatform({ ...load.position, radius: load.radius }, platform),
       );
       if (collidingPlatform) {
-        load.status = "at-risk";
         movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
         if (!movement.hitPlatforms.includes(collidingPlatform.id)) {
           movement.hitPlatforms.push(collidingPlatform.id);
+          if (applyLoadImpact(load, movement)) return;
           setFeedback(`${load.id.toUpperCase()} BRUSHED ${collidingPlatform.label} · GUIDED CLEAR`, "warning");
         }
 
@@ -295,8 +331,11 @@
         || load.position.y < load.radius || load.position.y > WORLD_HEIGHT - load.radius) {
         load.position.x = Math.max(load.radius, Math.min(WORLD_WIDTH - load.radius, load.position.x));
         load.position.y = Math.max(load.radius, Math.min(WORLD_HEIGHT - load.radius, load.position.y));
-        load.status = "at-risk";
         movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
+        if (!movement.hitBoundary) {
+          movement.hitBoundary = true;
+          if (applyLoadImpact(load, movement)) return;
+        }
       }
 
       if (movement.distance < movement.routeLength) continue;
@@ -304,7 +343,7 @@
       if (movement.toNodeIndex !== null) {
         const dock = gameState.nodes[movement.toNodeIndex];
         if (!circlesOverlap({ ...load.position, radius: load.radius }, { x: dock.x, y: dock.y, radius: 12 })) {
-          load.status = "at-risk";
+          if (applyLoadImpact(load, movement)) return;
           setFeedback(`${load.id.toUpperCase()} MISSED NODE DOCK · AT RISK`, "warning");
         }
         load.routeIndex = movement.toNodeIndex;
@@ -324,8 +363,14 @@
           { ...second.position, radius: second.radius },
         )) continue;
 
-        first.status = "at-risk";
-        second.status = "at-risk";
+        if (first.movement && !first.movement.hitLoads.includes(second.id)) {
+          first.movement.hitLoads.push(second.id);
+          if (applyLoadImpact(first, first.movement)) return;
+        }
+        if (second.movement && !second.movement.hitLoads.includes(first.id)) {
+          second.movement.hitLoads.push(first.id);
+          if (applyLoadImpact(second, second.movement)) return;
+        }
         if (first.movement) first.movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
         if (second.movement) second.movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
       }
@@ -423,6 +468,10 @@
     const routeStart = pointOnRoute(route, 0);
 
     gameState.loads.forEach((load, index) => {
+      load.balance = {
+        pitchError: alignment.pitchError,
+        rollError: alignment.rollError,
+      };
       load.status = Math.max(Math.abs(alignment.pitchError), Math.abs(alignment.rollError)) > 1
         ? "at-risk"
         : "stable";
@@ -437,6 +486,7 @@
         laneOffset: load.laneOffset + lateralOffset,
         hitHazards: [],
         hitPlatforms: [],
+        hitLoads: [],
         toNodeIndex,
       };
       load.position = {
@@ -1032,7 +1082,9 @@
       const state = load.status === "at-risk" ? "AT RISK" : load.movement ? "MOVING · STABLE" : load.status.toUpperCase();
       return `${String(index + 1).padStart(2, "0")} ${state}`;
     }).join("  /  ");
-    context.fillStyle = gameState.loads.some((load) => load.status === "at-risk") ? "#efb980" : "#b9d39f";
+    context.fillStyle = gameState.loads.some((load) => load.status !== "stable" && load.status !== "delivered")
+      ? "#efb980"
+      : "#b9d39f";
     context.fillText(loadStatuses, panel.x + 14, panel.y + 164);
 
     const feedback = gameState.feedback
@@ -1074,7 +1126,7 @@
 
   function drawPlumbLoad(load, index) {
     const { x, y } = load.position;
-    const color = load.status === "at-risk"
+    const color = load.status === "at-risk" || load.status === "failed" || load.status === "stopped"
       ? "#f1a46e"
       : load.status === "delivered" ? "#d6f1b5" : "#b4e99e";
 
@@ -1125,7 +1177,7 @@
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
     context.textAlign = "center";
-    context.fillText(gameState.outcome === "won" ? "GROVE STABLE" : "SIGNAL LOST", WORLD_WIDTH / 2, cardY + 58);
+    context.fillText(gameState.outcome === "won" ? "GROVE STABLE" : "LOAD UNSTABLE", WORLD_WIDTH / 2, cardY + 58);
     context.fillStyle = "#b6c8a4";
     context.font = "11px 'Segoe UI', sans-serif";
     context.fillText(`LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`, WORLD_WIDTH / 2, cardY + 91);
@@ -1134,7 +1186,7 @@
     context.fillText(
       gameState.outcome === "won"
         ? `OUTPUT ${gameState.chuteTargets.selected} · ${gameState.supplyThroughput.loadsDelivered} LOADS DELIVERED`
-        : "Reset the stage to begin another run.",
+        : gameState.failureReason || "Reset the stage to begin another run.",
       WORLD_WIDTH / 2,
       cardY + 122,
     );
