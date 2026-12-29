@@ -12,6 +12,7 @@
   }));
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const LEVEL_COUNT = 2;
+  const LEVEL_TWO_TIME_LIMIT_SECONDS = 90;
   const ALIGNMENT_TOLERANCE_DEGREES = 2;
   const MAX_ANGLE_DEGREES = 45;
   const NODE_LAYOUT = [
@@ -185,6 +186,7 @@
       timers: {
         elapsedSeconds: 0,
         levelElapsedSeconds: 0,
+        remainingSeconds: level === 2 ? LEVEL_TWO_TIME_LIMIT_SECONDS : null,
       },
       failureReason: null,
       outcome: null,
@@ -226,9 +228,30 @@
 
     gameState.timers.elapsedSeconds += deltaSeconds;
     gameState.timers.levelElapsedSeconds += deltaSeconds;
+    if (gameState.timers.remainingSeconds !== null) {
+      gameState.timers.remainingSeconds = Math.max(0, gameState.timers.remainingSeconds - deltaSeconds);
+      if (gameState.timers.remainingSeconds === 0) {
+        stopWithTimeFailure();
+        updateSupplyFlow();
+        return;
+      }
+    }
     updateSporeCycle();
     advanceLoads(deltaSeconds);
     updateSupplyFlow();
+  }
+
+  function stopWithTimeFailure() {
+    if (gameState.outcome !== null) return;
+    for (const load of gameState.loads) {
+      if (load.movement) load.status = "stopped";
+      load.movement = null;
+    }
+    gameState.loadTransfer = null;
+    gameState.objectives.supply.status = "failed";
+    gameState.failureReason = "TIME LIMIT REACHED · RESET THE LEVEL TO TRY AGAIN.";
+    setFeedback("TIME EXPIRED · ALL LOADS STOPPED", "warning");
+    setGameOutcome("lost");
   }
 
   function updateSporeCycle() {
@@ -578,6 +601,10 @@
           gameState.supplyThroughput.deliveredUnits += load.materialUnits;
           gameState.supplyThroughput.loadsDelivered += 1;
           if (gameState.currentLevel === 1) gameState.objectives.tutorial.delivered = true;
+          setFeedback(
+            `${load.id.toUpperCase()} DELIVERED · OUTPUT ${load.targetChute} +${load.materialUnits}U`,
+            "progress",
+          );
         }
       }
       load.movement = null;
@@ -633,6 +660,12 @@
     }
     if (gameState.currentLevel === 2) gameState.objectives.supply.status = "complete";
     else gameState.objectives.tutorial.status = "complete";
+    setFeedback(
+      gameState.currentLevel === 1
+        ? "TUTORIAL DELIVERY COMPLETE · OUTPUT A"
+        : "DELIVERY COMPLETE · OUTPUT A 10U / B 10U",
+      "progress",
+    );
     setGameOutcome("won");
   }
 
@@ -708,7 +741,10 @@
     const alignment = getAlignment(node);
     updateSelectedMeasurements(node);
     if (!alignment.inTolerance) {
-      setFeedback(`MISALIGNED · KEEP BOTH AXES WITHIN ±${ALIGNMENT_TOLERANCE_DEGREES}°`, "warning");
+      setFeedback(
+        `MISALIGNED · P ${formatAngle(alignment.pitchError)} / R ${formatAngle(alignment.rollError)} · LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}°`,
+        "warning",
+      );
       return false;
     }
 
@@ -1652,6 +1688,8 @@
       && gameState.failureReason.startsWith("DEAD END");
     const tutorialFailure = gameState.failureReason
       && gameState.failureReason.startsWith("TUTORIAL");
+    const timeFailure = gameState.failureReason
+      && gameState.failureReason.startsWith("TIME LIMIT");
     const continueAvailable = gameState.outcome === "won" && gameState.currentLevel === 1;
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
@@ -1660,12 +1698,12 @@
       continueAvailable
         ? "TUTORIAL COMPLETE"
         : gameState.outcome === "won"
-          ? "GROVE STABLE"
+          ? "DELIVERY COMPLETE"
           : deadEndFailure
             ? "DEAD END BLOCKED"
             : tutorialFailure
               ? "TUTORIAL RETRY"
-              : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
+              : timeFailure ? "TIME EXPIRED" : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
       WORLD_WIDTH / 2,
       cardY + 58,
     );
@@ -1674,7 +1712,9 @@
     context.fillText(
       continueAvailable
         ? "SAFE ROUTE · LOAD DELIVERED"
-        : `LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`,
+        : gameState.outcome === "won"
+          ? "BOTH TARGETS MET · LOADS DELIVERED STABLE"
+          : `LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`,
       WORLD_WIDTH / 2,
       cardY + 91,
     );
@@ -1775,6 +1815,7 @@
   }
 
   function drawInstrument() {
+    const pitchDegrees = gameState.inclinometerAngles.pitchDegrees;
     const rollDegrees = gameState.inclinometerAngles.rollDegrees;
     const angle = rollDegrees * (Math.PI / 180);
     const panelX = 42;
@@ -1819,11 +1860,68 @@
     context.restore();
 
     context.fillStyle = "#e0e8cf";
-    context.font = "300 24px 'Segoe UI', sans-serif";
-    context.fillText(`${rollDegrees.toFixed(1)}°`, panelX + 78, panelY + 51);
+    context.font = "300 14px 'Segoe UI', sans-serif";
+    context.fillText(`P ${formatAngle(pitchDegrees)}  R ${formatAngle(rollDegrees)}`, panelX + 78, panelY + 49);
     context.fillStyle = "#8fa584";
-    context.font = "8px 'Segoe UI', sans-serif";
-    context.fillText("MYCELIUM / LIVE", panelX + 132, panelY + 49);
+    context.font = "7px 'Segoe UI', sans-serif";
+    context.fillText("LIVE PITCH / ROLL", panelX + 78, panelY + 63);
+  }
+
+  function drawTimer() {
+    const panelX = 832;
+    const panelY = 38;
+    const panelWidth = 94;
+    const panelHeight = 42;
+    const remaining = gameState.timers.remainingSeconds;
+    const isUrgent = remaining !== null && remaining <= 15;
+
+    context.fillStyle = "rgba(6, 16, 12, 0.84)";
+    context.strokeStyle = isUrgent ? "rgba(239, 185, 128, 0.76)" : "rgba(169, 190, 132, 0.3)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(panelX, panelY, panelWidth, panelHeight, 7);
+    context.fill();
+    context.stroke();
+
+    context.fillStyle = "#a9bd92";
+    context.font = "600 7px 'Segoe UI', sans-serif";
+    context.letterSpacing = "1px";
+    context.textAlign = "center";
+    context.fillText(remaining === null ? "TIMER" : "TIME LEFT", panelX + panelWidth / 2, panelY + 12);
+    context.letterSpacing = "0px";
+    context.fillStyle = isUrgent ? "#efb980" : "#e0e8cf";
+    context.font = "600 15px 'Segoe UI', sans-serif";
+    const timeLabel = remaining === null
+      ? "PRACTICE"
+      : `${String(Math.floor(Math.ceil(remaining) / 60)).padStart(2, "0")}:${String(Math.ceil(remaining) % 60).padStart(2, "0")}`;
+    context.fillText(timeLabel, panelX + panelWidth / 2, panelY + 31);
+    context.textAlign = "start";
+  }
+
+  function drawControlHints() {
+    const panelX = 270;
+    const panelY = 453;
+    const panelWidth = 420;
+    const panelHeight = 28;
+    context.fillStyle = "rgba(6, 16, 12, 0.78)";
+    context.strokeStyle = "rgba(169, 190, 132, 0.24)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(panelX, panelY, panelWidth, panelHeight, 7);
+    context.fill();
+    context.stroke();
+
+    context.fillStyle = "#b9d39f";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(
+      gameState.currentLevel === 1
+        ? "1–2 NODE  ·  ARROWS ALIGN  ·  ENTER ADVANCE"
+        : "1–5 NODE  ·  Q/E LOAD  ·  A/B ROUTE  ·  ENTER ADVANCE",
+      panelX + panelWidth / 2,
+      panelY + 18,
+    );
+    context.textAlign = "start";
   }
 
   function drawSupplyFlow() {
@@ -2005,9 +2103,11 @@
     context.letterSpacing = "0px";
 
     drawInstrument();
+    drawTimer();
     drawLevelObjectives();
     drawSupplyFlow();
     drawNodePanel();
+    drawControlHints();
     if (gameState.outcome !== null) drawResultScreen();
   }
 
