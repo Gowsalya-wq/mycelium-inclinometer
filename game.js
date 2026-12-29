@@ -17,20 +17,28 @@
   const NODE_LAYOUT = [
     { id: "entry", label: "ENTRY NODE", x: 196, y: 397, targetPitch: 0, targetRoll: 0 },
     { id: "lower", label: "LOWER JUNCTION", x: 394, y: 326, targetPitch: 2, targetRoll: -3 },
-    { id: "switchback", label: "SWITCHBACK NODE", x: 364, y: 240, targetPitch: -3, targetRoll: 4 },
-    { id: "upper", label: "UPPER JUNCTION", x: 558, y: 154, targetPitch: 4, targetRoll: 0 },
-    { id: "split", label: "OUTPUT JUNCTION", x: 710, y: 154, targetPitch: 0, targetRoll: -2 },
+    { id: "switchback", label: "SWITCHBACK NODE", x: 364, y: 200, targetPitch: -3, targetRoll: 4 },
+    { id: "upper", label: "UPPER JUNCTION", x: 558, y: 134, targetPitch: 4, targetRoll: 0 },
+    { id: "split", label: "OUTPUT JUNCTION", x: 710, y: 134, targetPitch: 0, targetRoll: -2 },
   ];
   const ROUTE_LINKS = [
-    [[196, 397], [245, 369], [284, 355], [330, 355], [394, 326]],
-    [[394, 326], [432, 304], [432, 289], [400, 265], [364, 240]],
-    [[364, 240], [382, 198], [445, 164], [510, 154], [558, 154]],
-    [[558, 154], [610, 154], [660, 154], [710, 154]],
+    [[196, 397], [202, 382], [208, 365], [212, 348], [214, 335], [225, 335], [246, 335], [280, 335], [320, 335], [336, 335], [350, 332], [366, 328], [394, 326]],
+    [[394, 326], [398, 310], [402, 292], [404, 278], [404, 269], [418, 269], [446, 269], [478, 269], [500, 269], [510, 267], [518, 262], [523, 255], [524, 247], [521, 240], [515, 235], [506, 232], [492, 230], [474, 227], [454, 222], [434, 215], [414, 207], [397, 200], [380, 200], [364, 200]],
+    [[364, 200], [376, 188], [389, 175], [403, 162], [417, 149], [430, 136], [442, 134], [450, 134], [476, 134], [508, 134], [534, 134], [558, 134]],
+    [[558, 134], [578, 134], [603, 134], [630, 134], [656, 134], [684, 134], [710, 134]],
   ];
   const CHUTE_ROUTES = {
-    A: [[710, 154], [735, 146], [770, 147], [770, 185]],
-    B: [[710, 154], [760, 176], [812, 165], [858, 147], [858, 185]],
+    A: [[710, 134], [726, 134], [742, 136], [758, 140], [770, 146], [770, 160], [770, 173], [770, 185]],
+    B: [[710, 134], [728, 134], [747, 137], [766, 142], [784, 150], [802, 157], [818, 159], [834, 155], [847, 148], [858, 142], [858, 158], [858, 172], [858, 185]],
   };
+  const PLATFORM_LAYOUT = [
+    { id: "start", x: 42, y: 420, width: 148, height: 25, label: "START", safe: true, start: true },
+    { id: "ledge-01", x: 226, y: 355, width: 116, height: 19, label: "01" },
+    { id: "ledge-02", x: 408, y: 289, width: 120, height: 19, label: "SAFE 01", safe: true },
+    { id: "ledge-03", x: 280, y: 220, width: 120, height: 19, label: "02" },
+    { id: "ledge-04", x: 450, y: 154, width: 120, height: 19, label: "SAFE 02", safe: true },
+    { id: "split", x: 625, y: 154, width: 112, height: 19, label: "SPLIT" },
+  ];
   const LOAD_LAYOUT = [
     { id: "load-01", radius: 4, laneOffset: -9, delaySeconds: 0 },
     { id: "load-02", radius: 4, laneOffset: 9, delaySeconds: 0.32 },
@@ -38,7 +46,7 @@
   const LOAD_SPEED = 210;
   const LOAD_COLLISION_SLOWDOWN = 0.55;
   const ROUTE_HAZARDS = [
-    { id: "thorn-snag", x: 414, y: 249, radius: 4 },
+    { id: "thorn-snag", x: 541, y: 253, radius: 4 },
   ];
   const NODE_PANEL = { x: 704, y: 232, width: 230, height: 195 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
@@ -221,6 +229,12 @@
     return Math.hypot(first.x - second.x, first.y - second.y) < radius;
   }
 
+  function circleIntersectsPlatform(circle, platform) {
+    const closestX = Math.max(platform.x, Math.min(circle.x, platform.x + platform.width));
+    const closestY = Math.max(platform.y, Math.min(circle.y, platform.y + platform.height));
+    return Math.hypot(circle.x - closestX, circle.y - closestY) < circle.radius;
+  }
+
   function advanceLoads(deltaSeconds) {
     if (!gameState.loadTransfer) return;
 
@@ -254,6 +268,27 @@
         movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
         load.status = "at-risk";
         setFeedback(`${load.id.toUpperCase()} HIT A ROOT SNAG · SLOWED`, "warning");
+      }
+
+      const collidingPlatform = PLATFORM_LAYOUT.find(
+        (platform) => circleIntersectsPlatform({ ...load.position, radius: load.radius }, platform),
+      );
+      if (collidingPlatform) {
+        load.status = "at-risk";
+        movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
+        if (!movement.hitPlatforms.includes(collidingPlatform.id)) {
+          movement.hitPlatforms.push(collidingPlatform.id);
+          setFeedback(`${load.id.toUpperCase()} BRUSHED ${collidingPlatform.label} · GUIDED CLEAR`, "warning");
+        }
+
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          movement.laneOffset *= 0.5;
+          load.position = {
+            x: point.x + point.normalX * movement.laneOffset,
+            y: point.y + point.normalY * movement.laneOffset,
+          };
+          if (!circleIntersectsPlatform({ ...load.position, radius: load.radius }, collidingPlatform)) break;
+        }
       }
 
       if (load.position.x < load.radius || load.position.x > WORLD_WIDTH - load.radius
@@ -392,7 +427,6 @@
         ? "at-risk"
         : "stable";
       load.plumbOffset = alignment.rollError * 1.5;
-      load.hitHazards = [];
       load.movement = {
         route,
         routeLength,
@@ -402,6 +436,7 @@
         speedMultiplier: 1,
         laneOffset: load.laneOffset + lateralOffset,
         hitHazards: [],
+        hitPlatforms: [],
         toNodeIndex,
       };
       load.position = {
@@ -688,19 +723,27 @@
     context.save();
     context.lineCap = "round";
     context.lineJoin = "round";
-    context.shadowColor = "#91e59a";
-    context.shadowBlur = 15;
-    path(points, "#63bd7d", 9, alpha * 0.24);
-    context.shadowBlur = 9;
-    path(points, "#9be9a2", 2.5, alpha * 0.92);
-    context.shadowBlur = 0;
-    path(points, "rgba(219, 255, 189, 0.72)", 0.8, alpha);
+    const stroke = (color, lineWidth, blur, opacity) => {
+      context.beginPath();
+      context.moveTo(points[0][0], points[0][1]);
+      for (let index = 1; index < points.length; index += 1) {
+        context.lineTo(points[index][0], points[index][1]);
+      }
+      context.strokeStyle = color;
+      context.lineWidth = lineWidth;
+      context.globalAlpha = opacity;
+      context.shadowColor = "#91e59a";
+      context.shadowBlur = blur;
+      context.stroke();
+    };
+    stroke("#63bd7d", 9, 15, alpha * 0.24);
+    stroke("#9be9a2", 2.5, 9, alpha * 0.92);
+    stroke("rgba(219, 255, 189, 0.72)", 0.8, 0, alpha);
     context.restore();
   }
 
   function drawPlatform(platform, time) {
-    const { x, y, width: platformWidth, label, safe } = platform;
-    const height = platform.start ? 25 : 19;
+    const { x, y, width: platformWidth, height, label, safe } = platform;
 
     context.save();
     if (safe) {
@@ -1101,24 +1144,11 @@
   function drawGrove(time) {
     drawCave(time);
 
-    const platforms = [
-      { x: 42, y: 420, width: 148, label: "START", safe: true, start: true },
-      { x: 226, y: 355, width: 116, label: "01" },
-      { x: 408, y: 289, width: 120, label: "SAFE 01", safe: true },
-      { x: 280, y: 220, width: 120, label: "02" },
-      { x: 450, y: 154, width: 120, label: "SAFE 02", safe: true },
-      { x: 625, y: 154, width: 112, label: "SPLIT" },
-    ];
+    for (const route of ROUTE_LINKS) drawHyphae(route, 0.85);
+    drawHyphae(CHUTE_ROUTES.A, gameState.chuteTargets.selected === "A" ? 0.95 : 0.7);
+    drawHyphae(CHUTE_ROUTES.B, gameState.chuteTargets.selected === "B" ? 0.95 : 0.7);
 
-    drawHyphae([[145, 420], [200, 414, 245, 369], [260, 355, 280, 355]], 0.9);
-    drawHyphae([[330, 355], [378, 342, 425, 302], [443, 290, 468, 289]], 0.85);
-    drawHyphae([[432, 289], [394, 272, 364, 240], [352, 226, 340, 220]], 0.9);
-    drawHyphae([[346, 220], [382, 198, 445, 164], [465, 154, 510, 154]], 0.85);
-    drawHyphae([[550, 154], [585, 154, 625, 154]], 0.8);
-    drawHyphae([[704, 154], [735, 145, 770, 147]], 0.8);
-    drawHyphae([[704, 154], [760, 176, 858, 147]], 0.8);
-
-    for (const platform of platforms) drawPlatform(platform, time);
+    for (const platform of PLATFORM_LAYOUT) drawPlatform(platform, time);
 
     drawChute(770, "OUTPUT A", time, gameState.chuteTargets.selected === "A");
     drawChute(858, "OUTPUT B", time, gameState.chuteTargets.selected === "B");
