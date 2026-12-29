@@ -44,6 +44,7 @@
     { id: "load-02", radius: 4, laneOffset: 9, delaySeconds: 0.32, materialUnits: 10 },
   ];
   const TOTAL_MATERIAL_UNITS = LOAD_LAYOUT.reduce((total, load) => total + load.materialUnits, 0);
+  const CHUTE_REQUIREMENTS = { A: 10, B: 10 };
   const MAX_FLOW_UNITS_PER_SECOND = 50;
   const LOAD_SPEED = 210;
   const LOAD_COLLISION_SLOWDOWN = 0.55;
@@ -87,14 +88,17 @@
       })),
       loads: LOAD_LAYOUT.map((load, index) => ({
         ...load,
+        targetChute: index === 0 ? "A" : "B",
         routeIndex: 0,
         position: index === 0 ? { x: 178, y: 408 } : { x: 189, y: 418 },
         status: "stable",
         balance: { pitchError: 0, rollError: 0 },
         movement: null,
         plumbOffset: 0,
+        deliveryRecorded: false,
       })),
       selectedNodeId: NODE_LAYOUT[0].id,
+      selectedLoadId: LOAD_LAYOUT[0].id,
       loadProgress: 0,
       loadTransfer: null,
       feedback: null,
@@ -115,8 +119,8 @@
         loadsDelivered: 0,
       },
       chuteTargets: {
-        primary: "A",
-        secondary: "B",
+        requirements: { ...CHUTE_REQUIREMENTS },
+        deliveredUnits: { A: 0, B: 0 },
         selected: "A",
       },
       timers: {
@@ -227,6 +231,13 @@
       ? CHUTE_ROUTES[chute]
       : ROUTE_LINKS[fromNodeIndex];
     return points.map(([x, y]) => ({ x, y }));
+  }
+
+  function getPlannedChuteUnits(target) {
+    return gameState.loads.reduce(
+      (total, load) => total + (load.targetChute === target ? load.materialUnits : 0),
+      0,
+    );
   }
 
   function getRouteLength(route) {
@@ -389,6 +400,12 @@
       } else {
         load.routeIndex = gameState.nodes.length;
         load.status = "delivered";
+        if (!load.deliveryRecorded) {
+          load.deliveryRecorded = true;
+          gameState.chuteTargets.deliveredUnits[load.targetChute] += load.materialUnits;
+          gameState.supplyThroughput.deliveredUnits += load.materialUnits;
+          gameState.supplyThroughput.loadsDelivered += 1;
+        }
       }
       load.movement = null;
     }
@@ -430,11 +447,15 @@
     }
 
     gameState.loadProgress = gameState.nodes.length;
-    gameState.supplyThroughput.loadsDelivered += gameState.loads.length;
-    gameState.supplyThroughput.deliveredUnits += gameState.loads.reduce(
-      (total, load) => total + load.materialUnits,
-      0,
-    );
+    const unmetChutes = Object.entries(gameState.chuteTargets.requirements)
+      .filter(([target, required]) => gameState.chuteTargets.deliveredUnits[target] < required);
+    if (unmetChutes.length > 0) {
+      gameState.failureReason = `SHORT DELIVERY · ${unmetChutes
+        .map(([target, required]) => `OUTPUT ${target} ${gameState.chuteTargets.deliveredUnits[target]}/${required}U REQUIRED`)
+        .join(" · ")}`;
+      setGameOutcome("lost");
+      return;
+    }
     setGameOutcome("won");
   }
 
@@ -450,6 +471,20 @@
     gameState.selectedNodeId = node.id;
     updateSelectedMeasurements(node);
     setFeedback(`${node.label} SELECTED`, "select");
+    return true;
+  }
+
+  function selectLoad(loadId) {
+    if (!canAcceptInput()) return false;
+    if (gameState.loadTransfer) {
+      setFeedback("LOAD IN TRANSIT · PLEASE WAIT", "warning");
+      return false;
+    }
+    const load = gameState.loads.find((candidate) => candidate.id === loadId);
+    if (!load) return false;
+    gameState.selectedLoadId = load.id;
+    gameState.chuteTargets.selected = load.targetChute;
+    setFeedback(`CARGO ${String(gameState.loads.indexOf(load) + 1).padStart(2, "0")} SELECTED`, "select");
     return true;
   }
 
@@ -504,18 +539,19 @@
     gameState.mechanismsActivated += 1;
     const isLastNode = gameState.loadProgress === gameState.nodes.length - 1;
     const toNodeIndex = isLastNode ? null : gameState.loadProgress + 1;
-    const chute = isLastNode ? gameState.chuteTargets.selected : null;
-    const route = getLoadRoute(gameState.loadProgress, toNodeIndex, chute);
-    const routeLength = getRouteLength(route);
+    const sharedRoute = isLastNode ? null : getLoadRoute(gameState.loadProgress, toNodeIndex, null);
     const lateralOffset = alignment.rollError * 2.5;
     const largestError = Math.max(Math.abs(alignment.pitchError), Math.abs(alignment.rollError));
     const alignmentFactor = Math.max(
       0.5,
       1 - largestError / (ALIGNMENT_TOLERANCE_DEGREES * 2),
     );
-    const routeStart = pointOnRoute(route, 0);
-
     gameState.loads.forEach((load, index) => {
+      const route = isLastNode
+        ? getLoadRoute(gameState.loadProgress, toNodeIndex, load.targetChute)
+        : sharedRoute;
+      const routeLength = getRouteLength(route);
+      const routeStart = pointOnRoute(route, 0);
       load.balance = {
         pitchError: alignment.pitchError,
         rollError: alignment.rollError,
@@ -546,12 +582,11 @@
     gameState.loadTransfer = {
       fromNodeIndex: gameState.loadProgress,
       toNodeIndex,
-      chute,
     };
     updateSupplyFlow();
     setFeedback(
       isLastNode
-        ? `BALANCED · ROUTING TO OUTPUT ${gameState.chuteTargets.selected}`
+        ? `BALANCED · CARGO 01 → ${gameState.loads[0].targetChute} / 02 → ${gameState.loads[1].targetChute}`
         : `BALANCED · LOAD MOVING TO NODE ${gameState.loadProgress + 2}`,
       "progress",
     );
@@ -565,8 +600,11 @@
       setFeedback("LOAD IN TRANSIT · PLEASE WAIT", "warning");
       return false;
     }
+    const load = gameState.loads.find((candidate) => candidate.id === gameState.selectedLoadId);
+    if (!load) return false;
+    load.targetChute = target;
     gameState.chuteTargets.selected = target;
-    setFeedback(`OUTPUT ${target} SELECTED`, "select");
+    setFeedback(`CARGO ${String(gameState.loads.indexOf(load) + 1).padStart(2, "0")} ROUTED TO OUTPUT ${target}`, "select");
     return true;
   }
 
@@ -649,6 +687,11 @@
     const nodeIndex = Number(key) - 1;
     if (Number.isInteger(nodeIndex) && nodeIndex >= 0 && nodeIndex < gameState.nodes.length) {
       selectNode(gameState.nodes[nodeIndex].id);
+      event.preventDefault();
+      return;
+    }
+    if (key === "q" || key === "e") {
+      selectLoad(gameState.loads[key === "q" ? 0 : 1].id);
       event.preventDefault();
       return;
     }
@@ -957,6 +1000,40 @@
     context.restore();
   }
 
+  function drawChuteProgram(target, x) {
+    const required = gameState.chuteTargets.requirements[target];
+    const delivered = gameState.chuteTargets.deliveredUnits[target];
+    const planned = getPlannedChuteUnits(target);
+    const panelX = x - 42;
+    const panelY = 190;
+    const panelWidth = 84;
+    const selected = gameState.loads.find((load) => load.id === gameState.selectedLoadId)?.targetChute === target;
+
+    context.fillStyle = "rgba(6, 16, 12, 0.88)";
+    context.strokeStyle = selected ? "rgba(190, 233, 159, 0.78)" : "rgba(169, 190, 132, 0.34)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(panelX, panelY, panelWidth, 38, 6);
+    context.fill();
+    context.stroke();
+
+    context.fillStyle = delivered >= required ? "#c8edaa" : "#d4e4c2";
+    context.font = "600 7px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(`DEL ${delivered}/${required}U`, x, panelY + 12);
+    context.fillStyle = planned >= required ? "#b9d39f" : "#efb980";
+    context.fillText(`PLAN ${planned}U`, x, panelY + 25);
+
+    const barX = panelX + 10;
+    const barY = panelY + 30;
+    const barWidth = panelWidth - 20;
+    context.fillStyle = "rgba(133, 157, 121, 0.24)";
+    context.fillRect(barX, barY, barWidth, 3);
+    context.fillStyle = delivered >= required ? "#c8edaa" : "#a8cf88";
+    context.fillRect(barX, barY, barWidth * Math.min(delivered / required, 1), 3);
+    context.textAlign = "start";
+  }
+
   function drawInclinometerNode(node, index, time) {
     const selected = node.id === gameState.selectedNodeId;
     const current = gameState.nodes[gameState.loadProgress]?.id === node.id;
@@ -1126,7 +1203,11 @@
 
     context.fillStyle = "#9eb58f";
     context.font = "7px 'Segoe UI', sans-serif";
-    context.fillText(`LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}° / AXIS · ARROWS / DRAG ALIGN`, panel.x + 14, panel.y + 151);
+    context.fillText(
+      `LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}° · Q/E PICK CARGO · A/B ROUTE`,
+      panel.x + 14,
+      panel.y + 151,
+    );
     const loadStatuses = gameState.loads.map((load, index) => {
       const state = load.status === "at-risk" ? "AT RISK" : load.movement ? "MOVING · STABLE" : load.status.toUpperCase();
       return `${String(index + 1).padStart(2, "0")} ${state}`;
@@ -1136,16 +1217,23 @@
       : "#b9d39f";
     context.fillText(loadStatuses, panel.x + 14, panel.y + 164);
 
-    const feedback = gameState.feedback
-      ? gameState.feedback.message
-      : `OUTPUT ${gameState.chuteTargets.selected} · A/B OR CLICK EXIT`;
+    const selectedLoad = gameState.loads.find((load) => load.id === gameState.selectedLoadId);
+    context.fillStyle = "#b9d39f";
+    context.font = "600 7px 'Segoe UI', sans-serif";
+    context.fillText(
+      `CARGO ${String(gameState.loads.indexOf(selectedLoad) + 1).padStart(2, "0")} → OUTPUT ${selectedLoad.targetChute}`,
+      panel.x + 14,
+      panel.y + 174,
+    );
+
+    const feedback = gameState.feedback ? gameState.feedback.message : "Q/E SELECT CARGO · A/B ASSIGN ROUTE";
     context.fillStyle = gameState.feedback && gameState.feedback.kind === "warning"
       ? "#f1bd86"
       : gameState.feedback && gameState.feedback.kind === "progress"
         ? "#d6f1b5"
         : "#b9d39f";
     context.font = "600 7px 'Segoe UI', sans-serif";
-    context.fillText(feedback, panel.x + 14, panel.y + 174);
+    context.fillText(feedback, panel.x + 14, panel.y + 185);
   }
 
   function drawRouteHazards() {
@@ -1223,10 +1311,16 @@
     context.lineWidth = 1.5;
     context.stroke();
 
+    const shortDelivery = gameState.failureReason
+      && gameState.failureReason.startsWith("SHORT DELIVERY");
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
     context.textAlign = "center";
-    context.fillText(gameState.outcome === "won" ? "GROVE STABLE" : "LOAD UNSTABLE", WORLD_WIDTH / 2, cardY + 58);
+    context.fillText(
+      gameState.outcome === "won" ? "GROVE STABLE" : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
+      WORLD_WIDTH / 2,
+      cardY + 58,
+    );
     context.fillStyle = "#b6c8a4";
     context.font = "11px 'Segoe UI', sans-serif";
     context.fillText(`LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`, WORLD_WIDTH / 2, cardY + 91);
@@ -1234,7 +1328,7 @@
     context.font = "9px 'Segoe UI', sans-serif";
     context.fillText(
       gameState.outcome === "won"
-        ? `OUTPUT ${gameState.chuteTargets.selected} · ${gameState.supplyThroughput.deliveredUnits} UNITS DELIVERED`
+        ? `OUTPUT A ${gameState.chuteTargets.deliveredUnits.A}/${gameState.chuteTargets.requirements.A}U · OUTPUT B ${gameState.chuteTargets.deliveredUnits.B}/${gameState.chuteTargets.requirements.B}U`
         : gameState.failureReason || "Reset the stage to begin another run.",
       WORLD_WIDTH / 2,
       cardY + 122,
@@ -1246,13 +1340,16 @@
     drawCave(time);
 
     for (const route of ROUTE_LINKS) drawHyphae(route, 0.85);
-    drawHyphae(CHUTE_ROUTES.A, gameState.chuteTargets.selected === "A" ? 0.95 : 0.7);
-    drawHyphae(CHUTE_ROUTES.B, gameState.chuteTargets.selected === "B" ? 0.95 : 0.7);
+    drawHyphae(CHUTE_ROUTES.A, getPlannedChuteUnits("A") > 0 ? 0.95 : 0.7);
+    drawHyphae(CHUTE_ROUTES.B, getPlannedChuteUnits("B") > 0 ? 0.95 : 0.7);
 
     for (const platform of PLATFORM_LAYOUT) drawPlatform(platform, time);
 
-    drawChute(770, "OUTPUT A", time, gameState.chuteTargets.selected === "A");
-    drawChute(858, "OUTPUT B", time, gameState.chuteTargets.selected === "B");
+    const selectedLoad = gameState.loads.find((load) => load.id === gameState.selectedLoadId);
+    drawChute(770, "OUTPUT A", time, selectedLoad.targetChute === "A");
+    drawChute(858, "OUTPUT B", time, selectedLoad.targetChute === "B");
+    drawChuteProgram("A", 770);
+    drawChuteProgram("B", 858);
 
     context.fillStyle = "rgba(207, 225, 188, 0.8)";
     context.font = "600 8px 'Segoe UI', sans-serif";
