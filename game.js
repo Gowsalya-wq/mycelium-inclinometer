@@ -95,6 +95,24 @@
   const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 112 };
   const LEVEL_OBJECTIVES_PANEL = { x: 270, y: 83, width: 420, height: 47 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
+  const AUDIO_BUTTON = { x: 776, y: 38, width: 48, height: 42 };
+  const AUDIO_CUES = {
+    adjust: [{ frequency: 480, duration: 0.045, delay: 0, waveform: "sine" }],
+    warning: [
+      { frequency: 190, duration: 0.09, delay: 0, waveform: "triangle" },
+      { frequency: 160, duration: 0.09, delay: 0.11, waveform: "triangle" },
+    ],
+    delivery: [
+      { frequency: 620, duration: 0.075, delay: 0, waveform: "sine" },
+      { frequency: 790, duration: 0.09, delay: 0.075, waveform: "sine" },
+    ],
+    complete: [
+      { frequency: 523, duration: 0.1, delay: 0, waveform: "sine" },
+      { frequency: 659, duration: 0.1, delay: 0.1, waveform: "sine" },
+      { frequency: 784, duration: 0.14, delay: 0.2, waveform: "sine" },
+    ],
+    toggle: [{ frequency: 660, duration: 0.06, delay: 0, waveform: "sine" }],
+  };
   const CONTINUE_BUTTON = { x: 250, y: 354, width: 210, height: 34 };
   const RESTART_BUTTON = { x: 490, y: 354, width: 210, height: 34 };
   const CHUTE_HIT_AREAS = [
@@ -113,6 +131,10 @@
   let offsetY = 0;
   let previousTime = 0;
   let elapsed = 0;
+  let audioContext = null;
+  let audioEnabled = false;
+  let audioPending = false;
+  const lastCueTimes = new Map();
   const gameState = createInitialState(1);
 
   function createInitialState(level) {
@@ -217,6 +239,74 @@
       : { ...RESTART_BUTTON, x: (WORLD_WIDTH - RESTART_BUTTON.width) / 2 };
   }
 
+  function playCue(name) {
+    if (!audioEnabled || !audioContext || audioContext.state !== "running") return;
+    const now = audioContext.currentTime;
+    const lastPlayed = lastCueTimes.get(name) ?? -Infinity;
+    if (now - lastPlayed < 0.16) return;
+    lastCueTimes.set(name, now);
+
+    const cues = AUDIO_CUES[name];
+    if (!cues) return;
+
+    for (const cue of cues) {
+      const start = now + cue.delay;
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      oscillator.type = cue.waveform;
+      oscillator.frequency.setValueAtTime(cue.frequency, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.025, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + cue.duration);
+      oscillator.connect(gain);
+      gain.connect(audioContext.destination);
+      oscillator.start(start);
+      oscillator.stop(start + cue.duration + 0.01);
+    }
+  }
+
+  function toggleAudio() {
+    if (audioPending) return;
+    if (audioEnabled) {
+      audioEnabled = false;
+      setFeedback("AUDIO OFF · VISUAL CUES ACTIVE", "select");
+      return;
+    }
+
+    const AudioContextConstructor = window.AudioContext;
+    if (!AudioContextConstructor) {
+      setFeedback("AUDIO UNAVAILABLE · VISUAL CUES ACTIVE", "warning");
+      return;
+    }
+
+    try {
+      if (!audioContext || audioContext.state === "closed") {
+        audioContext = new AudioContextConstructor();
+        lastCueTimes.clear();
+      }
+      audioPending = true;
+      const activation = audioContext.state === "suspended"
+        ? audioContext.resume()
+        : Promise.resolve();
+      activation.then(() => {
+        audioPending = false;
+        audioEnabled = true;
+        setFeedback("AUDIO ON · SOUND CUES ENABLED", "select");
+        playCue("toggle");
+      }).catch((error) => {
+        audioPending = false;
+        audioEnabled = false;
+        console.warn("Audio could not be enabled.", error);
+        setFeedback("AUDIO BLOCKED · TRY AGAIN", "warning");
+      });
+    } catch (error) {
+      audioPending = false;
+      audioEnabled = false;
+      console.warn("Audio could not be initialized.", error);
+      setFeedback("AUDIO UNAVAILABLE · VISUAL CUES ACTIVE", "warning");
+    }
+  }
+
   function setGameOutcome(outcome) {
     if (outcome !== "won" && outcome !== "lost") {
       throw new RangeError('Outcome must be "won" or "lost".');
@@ -224,6 +314,7 @@
     if (gameState.outcome !== null) return false;
     gameState.outcome = outcome;
     gameState.gameMode = outcome;
+    playCue(outcome === "won" ? "complete" : "warning");
     return true;
   }
 
@@ -742,6 +833,7 @@
           gameState.chuteTargets.deliveredUnits[load.targetChute] += load.materialUnits;
           gameState.supplyThroughput.deliveredUnits += load.materialUnits;
           gameState.supplyThroughput.loadsDelivered += 1;
+          playCue("delivery");
           if (gameState.currentLevel === 1) gameState.objectives.tutorial.delivered = true;
           setFeedback(
             `${load.id.toUpperCase()} DELIVERED · OUTPUT ${load.targetChute} +${load.materialUnits}U`,
@@ -811,6 +903,8 @@
 
   function setFeedback(message, kind = "change") {
     gameState.feedback = { message, kind, remainingSeconds: 1.5 };
+    if (kind === "warning") playCue("warning");
+    else if (kind === "change" || kind === "aligned") playCue("adjust");
   }
 
   function selectNode(nodeId) {
@@ -1028,6 +1122,12 @@
     const point = worldPointFromPointer(event);
     canvas.focus({ preventScroll: true });
 
+    if (isInside(point, AUDIO_BUTTON)) {
+      toggleAudio();
+      event.preventDefault();
+      return;
+    }
+
     if (gameState.outcome !== null) {
       if (gameState.currentLevel === 1 && gameState.outcome === "won"
         && isInside(point, CONTINUE_BUTTON)) {
@@ -1105,6 +1205,11 @@
 
   function handleKeyDown(event) {
     const key = event.key.toLowerCase();
+    if (key === "m") {
+      toggleAudio();
+      event.preventDefault();
+      return;
+    }
     if (key === "r") {
       resetGame();
       event.preventDefault();
@@ -1468,7 +1573,10 @@
     context.fillStyle = delivered >= required ? "#c8edaa" : "#d4e4c2";
     context.font = "600 7px 'Segoe UI', sans-serif";
     context.textAlign = "center";
+    context.shadowColor = "#b9f4b0";
+    context.shadowBlur = delivered > 0 ? 6 : 0;
     context.fillText(`DEL ${delivered}/${required}U`, x, panelY + 12);
+    context.shadowBlur = 0;
     context.fillStyle = planned >= required ? "#b9d39f" : "#efb980";
     context.font = "600 6px 'Segoe UI', sans-serif";
     context.fillText(`PLAN ${planned}U · FLOW ${flow.toFixed(1)}/S`, x, panelY + 25);
@@ -1487,16 +1595,63 @@
     context.textAlign = "start";
   }
 
+  function drawAudioButton() {
+    const button = AUDIO_BUTTON;
+    context.fillStyle = "rgba(6, 16, 12, 0.84)";
+    context.strokeStyle = audioEnabled ? "rgba(190, 233, 159, 0.78)" : "rgba(169, 190, 132, 0.3)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(button.x, button.y, button.width, button.height, 7);
+    context.fill();
+    context.stroke();
+
+    const centerY = button.y + button.height / 2;
+    context.beginPath();
+    context.moveTo(button.x + 8, centerY - 3);
+    context.lineTo(button.x + 11, centerY - 3);
+    context.lineTo(button.x + 15, centerY - 7);
+    context.lineTo(button.x + 15, centerY + 7);
+    context.lineTo(button.x + 11, centerY + 3);
+    context.lineTo(button.x + 8, centerY + 3);
+    context.closePath();
+    context.fillStyle = audioEnabled ? "#c8edaa" : "#a9bd92";
+    context.fill();
+    if (audioEnabled) {
+      context.beginPath();
+      context.arc(button.x + 14, centerY, 8, -0.75, 0.75);
+      context.strokeStyle = "#c8edaa";
+      context.lineWidth = 1;
+      context.stroke();
+    } else {
+      context.beginPath();
+      context.moveTo(button.x + 20, centerY - 5);
+      context.lineTo(button.x + 24, centerY + 5);
+      context.moveTo(button.x + 24, centerY - 5);
+      context.lineTo(button.x + 20, centerY + 5);
+      context.strokeStyle = "#efb980";
+      context.lineWidth = 1.2;
+      context.stroke();
+    }
+    context.fillStyle = audioEnabled ? "#c8edaa" : "#a9bd92";
+    context.font = "700 7px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText(audioEnabled ? "ON" : "OFF", button.x + 36, centerY + 2.5);
+    context.textAlign = "start";
+  }
+
   function drawInclinometerNode(node, index, time) {
     const selected = node.id === gameState.selectedNodeId;
     const current = gameState.nodes[gameState.loadProgress]?.id === node.id;
     const alignment = getAlignment(node);
+    const feedbackKind = selected ? gameState.feedback?.kind : null;
     const radius = selected ? 11 : 8;
 
     context.save();
     if (node.mechanismActive || current || selected) {
-      context.shadowColor = node.mechanismActive || alignment.inTolerance ? "#aaffb5" : "#ffd08b";
-      context.shadowBlur = node.mechanismActive ? 17 : selected || current ? 12 : 7;
+      context.shadowColor = feedbackKind === "warning"
+        ? "#f1bd86"
+        : node.mechanismActive || alignment.inTolerance ? "#aaffb5" : "#ffd08b";
+      context.shadowBlur = node.mechanismActive ? 17 : selected && feedbackKind ? 16 : selected || current ? 12 : 7;
     }
 
     context.beginPath();
@@ -1511,13 +1666,17 @@
     context.stroke();
 
     if (selected) {
-      const pulse = gameState.feedback
-        ? Math.sin(time * 10) * 1.5
+      const pulse = gameState.feedback && !reducedMotion.matches
+        ? Math.sin(time * 8) * 1.2
         : 0;
       context.beginPath();
       context.arc(node.x, node.y, radius + 5 + pulse, 0, Math.PI * 2);
-      context.strokeStyle = "rgba(197, 232, 164, 0.62)";
-      context.lineWidth = 1;
+      context.strokeStyle = feedbackKind === "warning"
+        ? "rgba(241, 189, 134, 0.72)"
+        : feedbackKind === "progress" || feedbackKind === "aligned"
+          ? "rgba(205, 241, 181, 0.8)"
+          : "rgba(197, 232, 164, 0.62)";
+      context.lineWidth = feedbackKind ? 1.4 : 1;
       context.stroke();
     }
 
@@ -1694,7 +1853,14 @@
         ? "#d6f1b5"
         : "#b9d39f";
     context.font = "600 7px 'Segoe UI', sans-serif";
+    context.shadowColor = gameState.feedback?.kind === "warning"
+      ? "rgba(241, 189, 134, 0.8)"
+      : gameState.feedback?.kind === "progress"
+        ? "rgba(214, 241, 181, 0.72)"
+        : "transparent";
+    context.shadowBlur = gameState.feedback ? 5 : 0;
     context.fillText(feedback, panel.x + 14, panel.y + 185);
+    context.shadowBlur = 0;
   }
 
   function drawRouteHazards() {
@@ -1893,13 +2059,20 @@
     context.roundRect(cardX, cardY, cardWidth, cardHeight, 16);
     context.fillStyle = "rgba(14, 30, 21, 0.97)";
     context.fill();
-    context.strokeStyle = "rgba(180, 218, 150, 0.55)";
+    context.strokeStyle = gameState.outcome === "won"
+      ? "rgba(200, 237, 170, 0.8)"
+      : "rgba(239, 185, 128, 0.72)";
     context.lineWidth = 1.5;
+    context.shadowColor = gameState.outcome === "won" ? "#a8cf88" : "#d99670";
+    context.shadowBlur = 12;
     context.stroke();
+    context.shadowBlur = 0;
 
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
     context.textAlign = "center";
+    context.shadowColor = gameState.outcome === "won" ? "#a8cf88" : "#d99670";
+    context.shadowBlur = 9;
     context.fillText(
       gameState.outcome === "won"
         ? continueAvailable ? "TUTORIAL COMPLETE" : "DELIVERY COMPLETE"
@@ -1907,6 +2080,7 @@
       WORLD_WIDTH / 2,
       cardY + 42,
     );
+    context.shadowBlur = 0;
     context.fillStyle = "#d4e4c2";
     context.font = "600 10px 'Segoe UI', sans-serif";
     context.fillText(
@@ -2357,6 +2531,7 @@
 
     drawInstrument();
     drawTimer();
+    drawAudioButton();
     drawLevelObjectives();
     drawSupplyFlow();
     drawNodePanel();

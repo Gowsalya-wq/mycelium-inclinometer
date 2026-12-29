@@ -11,11 +11,12 @@
   </head>
   <body>
     <main class="grove" aria-label="Mycelium Inclinometer">
-      <canvas id="grove-canvas" tabindex="0" aria-describedby="control-help" aria-label="Mycelium Inclinometer with a guided Level 1 tutorial and a timed Level 2 dual-output route.">
+      <canvas id="grove-canvas" tabindex="0" aria-describedby="control-help audio-help" aria-label="Mycelium Inclinometer with a guided Level 1 tutorial and a timed Level 2 dual-output route.">
         Your browser does not support HTML canvas.
       </canvas>
       <p class="sr-only">Level 1 is a guided tutorial: align the entry and lower-junction nodes, follow the glowing route to the fixed Output A chute, and deliver one stable load.</p>
       <p class="sr-only" id="control-help">Level 1 has one load and a fixed route to Output A; it has no timer. At each highlighted node, use the displayed pitch and roll targets; use keys 1 and 2 to select nodes, arrow keys to adjust angles, Shift for five-degree steps, and Enter or Space to advance the load when it is aligned within two degrees on both axes. Follow the glowing route and avoid platform contact to complete the safe delivery. Chute assignments and dormant-spore hazards are disabled for the tutorial. After delivery, press Enter or click Continue to Level 2. Level 2 has five nodes, two loads, a steep switchback, split canes, cycling dormant-spore blooms, and a 90-second countdown. Both loads initially target Output A; use Q/E or click a load to select cargo, then A/B or click a chute to route it, balancing ten units at each output. Watch the per-cane bloom countdowns and warning; wait safely at a node or the split until both routes have enough clear time for delivery. Keep both loads within the two-degree balance limit. Loads stop before platform, load, edge, or active spore-boundary collisions; blocked routes, instability, and time expiry provide a visible status message and stop movement in a non-graphic failure state. Press R to instantly restart the current level at any time. After a result, use the on-screen Restart button or R; controls otherwise remain locked. On the Level 1 win screen, press Enter or click Continue to Level 2.</p>
+      <p class="sr-only" id="audio-help">Optional audio cues are off by default. Click the speaker button near the timer or press M to toggle soft cues for alignment, warnings, deliveries, and stage completion.</p>
     </main>
   </body>
 </html>
