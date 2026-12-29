@@ -11,6 +11,7 @@
     phase: index * 1.7,
   }));
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const LEVEL_COUNT = 2;
 
   let width = 0;
   let height = 0;
@@ -19,6 +20,62 @@
   let offsetY = 0;
   let previousTime = 0;
   let elapsed = 0;
+  const gameState = createInitialState(1);
+
+  function createInitialState(level) {
+    if (!Number.isInteger(level) || level < 1 || level > LEVEL_COUNT) {
+      throw new RangeError(`Level must be between 1 and ${LEVEL_COUNT}.`);
+    }
+
+    return {
+      currentLevel: level,
+      gameMode: "playing",
+      inclinometerAngles: {
+        pitchDegrees: 0,
+        rollDegrees: 0,
+      },
+      loadBalance: {
+        percentage: 50,
+      },
+      supplyThroughput: {
+        unitsPerSecond: 0,
+      },
+      chuteTargets: {
+        primary: "A",
+        secondary: "B",
+      },
+      timers: {
+        elapsedSeconds: 0,
+        levelElapsedSeconds: 0,
+      },
+      outcome: null,
+    };
+  }
+
+  function resetGame(level = gameState.currentLevel) {
+    Object.assign(gameState, createInitialState(level));
+    previousTime = 0;
+    elapsed = 0;
+    return gameState;
+  }
+
+  function setGameOutcome(outcome) {
+    if (outcome !== "won" && outcome !== "lost") {
+      throw new RangeError('Outcome must be "won" or "lost".');
+    }
+    gameState.outcome = outcome;
+    gameState.gameMode = outcome;
+  }
+
+  function updateGameState(deltaSeconds) {
+    if (gameState.gameMode !== "playing") return;
+
+    gameState.timers.elapsedSeconds += deltaSeconds;
+    gameState.timers.levelElapsedSeconds += deltaSeconds;
+    gameState.inclinometerAngles.rollDegrees = reducedMotion.matches
+      ? 0
+      : Math.sin(elapsed * 0.38) * 2.4;
+  }
 
   function resizeCanvas() {
     const bounds = canvas.getBoundingClientRect();
@@ -335,8 +392,9 @@
     context.letterSpacing = "0px";
   }
 
-  function drawInstrument(time) {
-    const angle = Math.sin(time * 0.38) * 0.11;
+  function drawInstrument() {
+    const rollDegrees = gameState.inclinometerAngles.rollDegrees;
+    const angle = rollDegrees * (Math.PI / 180);
     const panelX = 42;
     const panelY = 92;
 
@@ -380,7 +438,7 @@
 
     context.fillStyle = "#e0e8cf";
     context.font = "300 24px 'Segoe UI', sans-serif";
-    context.fillText(`${(Math.sin(time * 0.38) * 2.4).toFixed(1)}°`, panelX + 78, panelY + 51);
+    context.fillText(`${rollDegrees.toFixed(1)}°`, panelX + 78, panelY + 51);
     context.fillStyle = "#8fa584";
     context.font = "8px 'Segoe UI', sans-serif";
     context.fillText("MYCELIUM / LIVE", panelX + 132, panelY + 49);
@@ -402,10 +460,10 @@
     context.fillStyle = "#9cae8c";
     context.font = "10px 'Segoe UI', sans-serif";
     context.letterSpacing = "2.5px";
-    context.fillText("SUBTERRANEAN FIELD STUDY  /  01", 50, 78);
+    context.fillText(`SUBTERRANEAN FIELD STUDY  /  ${String(gameState.currentLevel).padStart(2, "0")}`, 50, 78);
     context.letterSpacing = "0px";
 
-    drawInstrument(time);
+    drawInstrument();
   }
 
   function frame(timestamp) {
@@ -413,9 +471,16 @@
     const delta = Math.min((timestamp - previousTime) / 1000, 0.05);
     previousTime = timestamp;
     if (!reducedMotion.matches) elapsed += delta;
+    updateGameState(delta);
     draw(elapsed);
     window.requestAnimationFrame(frame);
   }
+
+  window.myceliumGame = Object.freeze({
+    state: gameState,
+    reset: resetGame,
+    setOutcome: setGameOutcome,
+  });
 
   new ResizeObserver(resizeCanvas).observe(canvas);
   window.addEventListener("resize", resizeCanvas);
