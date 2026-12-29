@@ -2596,12 +2596,6 @@
     window.requestAnimationFrame(frame);
   }
 
-  window.myceliumGame = Object.freeze({
-    state: gameState,
-    reset: resetGame,
-    setOutcome: setGameOutcome,
-  });
-
   canvas.addEventListener("pointerdown", handlePointerDown);
   canvas.addEventListener("pointermove", handlePointerMove);
   canvas.addEventListener("pointerup", handlePointerUp);
