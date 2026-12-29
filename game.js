@@ -95,11 +95,16 @@
   const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 112 };
   const LEVEL_OBJECTIVES_PANEL = { x: 270, y: 83, width: 420, height: 47 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
-  const CONTINUE_BUTTON = { x: 355, y: 324, width: 250, height: 29 };
+  const CONTINUE_BUTTON = { x: 250, y: 354, width: 210, height: 34 };
+  const RESTART_BUTTON = { x: 490, y: 354, width: 210, height: 34 };
   const CHUTE_HIT_AREAS = [
     { target: "A", x: 736, y: 103, width: 68, height: 87 },
     { target: "B", x: 824, y: 103, width: 68, height: 87 },
   ];
+  const CHUTE_ZONES = {
+    A: { x: 734, y: 168, width: 72, height: 30 },
+    B: { x: 822, y: 168, width: 72, height: 30 },
+  };
 
   let width = 0;
   let height = 0;
@@ -204,6 +209,12 @@
     if (gameState.currentLevel !== 1 || gameState.outcome !== "won") return false;
     resetGame(2);
     return true;
+  }
+
+  function getResultRestartButton(continueAvailable) {
+    return continueAvailable
+      ? RESTART_BUTTON
+      : { ...RESTART_BUTTON, x: (WORLD_WIDTH - RESTART_BUTTON.width) / 2 };
   }
 
   function setGameOutcome(outcome) {
@@ -378,7 +389,33 @@
     const points = gameState.currentLevel === 1 && toNodeIndex === null
       ? TUTORIAL_CHUTE_ROUTE
       : toNodeIndex === null ? CHUTE_ROUTES[chute] : ROUTE_LINKS[fromNodeIndex];
-    return points.map(([x, y]) => ({ x, y }));
+    return smoothRoutePoints(points).map(([x, y]) => ({ x, y }));
+  }
+
+  function smoothRoutePoints(points) {
+    if (points.length < 3) return points.map(([x, y]) => [x, y]);
+
+    const smoothed = [[...points[0]]];
+    const samplesPerSegment = 8;
+    for (let index = 0; index < points.length - 1; index += 1) {
+      const p0 = points[Math.max(0, index - 1)];
+      const p1 = points[index];
+      const p2 = points[index + 1];
+      const p3 = points[Math.min(points.length - 1, index + 2)];
+      for (let sample = 1; sample <= samplesPerSegment; sample += 1) {
+        const t = sample / samplesPerSegment;
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const coordinate = (axis) => 0.5 * (
+          2 * p1[axis]
+          + (-p0[axis] + p2[axis]) * t
+          + (2 * p0[axis] - 5 * p1[axis] + 4 * p2[axis] - p3[axis]) * t2
+          + (-p0[axis] + 3 * p1[axis] - 3 * p2[axis] + p3[axis]) * t3
+        );
+        smoothed.push([coordinate(0), coordinate(1)]);
+      }
+    }
+    return smoothed;
   }
 
   function getPlannedChuteUnits(target) {
@@ -437,12 +474,7 @@
     if (gameState.outcome !== null) return;
     load.status = "failed";
     gameState.failureReason = `${load.id.toUpperCase()} exceeded the ±${ALIGNMENT_TOLERANCE_DEGREES}° balance limit. All movement stopped.`;
-    for (const cargo of gameState.loads) {
-      if (cargo !== load && cargo.movement) cargo.status = "stopped";
-      cargo.movement = null;
-    }
-    gameState.loadTransfer = null;
-    gameState.supplyThroughput.unitsPerSecond = 0;
+    stopAllLoads(load);
     setGameOutcome("lost");
   }
 
@@ -450,13 +482,39 @@
     if (gameState.outcome !== null) return;
     load.status = "failed";
     gameState.failureReason = `DEAD END BLOCKED · ${section.id.toUpperCase()}. Load stopped; no delivery counted.`;
-    for (const cargo of gameState.loads) {
-      if (cargo !== load && cargo.movement) cargo.status = "stopped";
-      cargo.movement = null;
+    stopAllLoads(load);
+    setGameOutcome("lost");
+  }
+
+  function stopForPathCollision(load, obstacleLabel) {
+    if (gameState.outcome !== null) return;
+    load.status = "failed";
+    gameState.failureReason = `ROUTE BLOCKED · ${obstacleLabel}. Load stopped before crossing the obstacle.`;
+    stopAllLoads(load);
+    setFeedback(`ROUTE BLOCKED · ${obstacleLabel}`, "warning");
+    setGameOutcome("lost");
+  }
+
+  function stopForLoadCollision(first, second) {
+    if (gameState.outcome !== null) return;
+    first.status = "failed";
+    second.status = "failed";
+    gameState.failureReason = `LOAD COLLISION · CARGO ${first.id.slice(-2)} / ${second.id.slice(-2)} STOPPED.`;
+    stopAllLoads();
+    first.status = "failed";
+    second.status = "failed";
+    setFeedback(`LOAD COLLISION · CARGO ${first.id.slice(-2)} / ${second.id.slice(-2)}`, "warning");
+    setGameOutcome("lost");
+  }
+
+  function stopAllLoads(exception = null) {
+    for (const load of gameState.loads) {
+      if (load !== exception && load.movement) load.status = "stopped";
+      load.movement = null;
     }
     gameState.loadTransfer = null;
     gameState.supplyThroughput.unitsPerSecond = 0;
-    setGameOutcome("lost");
+    gameState.supplyThroughput.unitsPerSecondByChute = { A: 0, B: 0 };
   }
 
   function applyLoadImpact(load, movement) {
@@ -490,13 +548,90 @@
   }
 
   function circleIntersectsPlatform(circle, platform) {
-    const closestX = Math.max(platform.x, Math.min(circle.x, platform.x + platform.width));
-    const closestY = Math.max(platform.y, Math.min(circle.y, platform.y + platform.height));
-    return Math.hypot(circle.x - closestX, circle.y - closestY) < circle.radius;
+    const corners = [
+      { x: platform.x, y: platform.y },
+      { x: platform.x + platform.width, y: platform.y },
+      { x: platform.x + platform.width - 8, y: platform.y + platform.height },
+      { x: platform.x + 12, y: platform.y + platform.height },
+    ];
+    let inside = false;
+    for (let index = 0, previous = corners.length - 1; index < corners.length; previous = index, index += 1) {
+      const current = corners[index];
+      const prior = corners[previous];
+      const crossesRay = (current.y > circle.y) !== (prior.y > circle.y)
+        && circle.x < ((prior.x - current.x) * (circle.y - current.y)) / (prior.y - current.y) + current.x;
+      if (crossesRay) inside = !inside;
+
+      const dx = prior.x - current.x;
+      const dy = prior.y - current.y;
+      const lengthSquared = dx * dx + dy * dy;
+      const projection = lengthSquared === 0
+        ? 0
+        : Math.max(0, Math.min(1, ((circle.x - current.x) * dx + (circle.y - current.y) * dy) / lengthSquared));
+      const closestX = current.x + projection * dx;
+      const closestY = current.y + projection * dy;
+      if (Math.hypot(circle.x - closestX, circle.y - closestY) <= circle.radius) return true;
+    }
+    return inside;
+  }
+
+  function segmentIntersectsExpandedRect(start, end, rectangle, padding) {
+    const minX = rectangle.x - padding;
+    const maxX = rectangle.x + rectangle.width + padding;
+    const minY = rectangle.y - padding;
+    const maxY = rectangle.y + rectangle.height + padding;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    let minT = 0;
+    let maxT = 1;
+
+    for (const [origin, delta, min, max] of [
+      [start.x, dx, minX, maxX],
+      [start.y, dy, minY, maxY],
+    ]) {
+      if (delta === 0) {
+        if (origin < min || origin > max) return false;
+        continue;
+      }
+      const first = (min - origin) / delta;
+      const second = (max - origin) / delta;
+      minT = Math.max(minT, Math.min(first, second));
+      maxT = Math.min(maxT, Math.max(first, second));
+      if (minT > maxT) return false;
+    }
+    return true;
+  }
+
+  function segmentIntersectsCircle(start, end, circle, padding = 0) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const lengthSquared = dx * dx + dy * dy;
+    const projection = lengthSquared === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((circle.x - start.x) * dx + (circle.y - start.y) * dy) / lengthSquared));
+    const closestX = start.x + projection * dx;
+    const closestY = start.y + projection * dy;
+    return Math.hypot(closestX - circle.x, closestY - circle.y) < circle.radius + padding;
+  }
+
+  function movingLoadsOverlap(firstStart, firstEnd, firstRadius, secondStart, secondEnd, secondRadius) {
+    const relativeStart = { x: firstStart.x - secondStart.x, y: firstStart.y - secondStart.y };
+    const relativeEnd = { x: firstEnd.x - secondEnd.x, y: firstEnd.y - secondEnd.y };
+    return segmentIntersectsCircle(
+      relativeStart,
+      relativeEnd,
+      { x: 0, y: 0, radius: firstRadius + secondRadius },
+    );
   }
 
   function advanceLoads(deltaSeconds) {
     if (!gameState.loadTransfer) return;
+
+    const frameMoves = gameState.loads.map((load) => ({
+      load,
+      movement: load.movement,
+      startPosition: { ...load.position },
+    }));
 
     for (const load of gameState.loads) {
       const movement = load.movement;
@@ -514,69 +649,63 @@
         movement.delaySeconds = 0;
       }
 
-      movement.distance = Math.min(
+      const targetDistance = Math.min(
         movement.routeLength,
         movement.distance
           + movement.speed * movement.alignmentFactor * movement.speedMultiplier * movementDelta,
       );
-      const point = pointOnRoute(movement.route, movement.distance);
-      load.position = {
-        x: point.x + point.normalX * movement.laneOffset,
-        y: point.y + point.normalY * movement.laneOffset,
-      };
+      while (movement.distance < targetDistance) {
+        const previousPosition = { ...load.position };
+        movement.distance = Math.min(targetDistance, movement.distance + 2);
+        const point = pointOnRoute(movement.route, movement.distance);
+        load.position = {
+          x: point.x + point.normalX * movement.laneOffset,
+          y: point.y + point.normalY * movement.laneOffset,
+        };
 
-      const deadEnd = gameState.currentLevel !== 2
-        || movement.toNodeIndex !== null
-        || gameState.sporeCycle.blockedChute !== load.targetChute
-        ? null
-        : DEAD_END_SECTIONS.find((section) => (
-          section.chute === load.targetChute
-            && circleIntersectsPlatform({ ...load.position, radius: load.radius }, section.collisionBounds)
+        const deadEnd = gameState.currentLevel !== 2
+          || movement.toNodeIndex !== null
+          || gameState.sporeCycle.blockedChute !== load.targetChute
+          ? null
+          : DEAD_END_SECTIONS.find((section) => (
+            section.chute === load.targetChute
+              && segmentIntersectsExpandedRect(
+                previousPosition,
+                load.position,
+                section.collisionBounds,
+                load.radius,
+              )
+          ));
+        if (deadEnd) {
+          stopAtDeadEnd(load, deadEnd);
+          return;
+        }
+
+        for (const hazard of gameState.currentLevel === 1 ? [] : ROUTE_HAZARDS) {
+          if (movement.hitHazards.includes(hazard.id)) continue;
+          if (!segmentIntersectsCircle(previousPosition, load.position, hazard, load.radius)) continue;
+
+          movement.hitHazards.push(hazard.id);
+          movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
+          if (applyLoadImpact(load, movement)) return;
+          setFeedback(`${load.id.toUpperCase()} ROOT SNAG · SLOWED`, "warning");
+        }
+
+        const collidingPlatform = PLATFORM_LAYOUT.find((platform) => circleIntersectsPlatform(
+          { ...load.position, radius: load.radius },
+          platform,
         ));
-      if (deadEnd) {
-        stopAtDeadEnd(load, deadEnd);
-        return;
-      }
-
-      for (const hazard of gameState.currentLevel === 1 ? [] : ROUTE_HAZARDS) {
-        if (movement.hitHazards.includes(hazard.id)) continue;
-        if (!circlesOverlap({ ...load.position, radius: load.radius }, hazard)) continue;
-
-        movement.hitHazards.push(hazard.id);
-        movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
-        if (applyLoadImpact(load, movement)) return;
-        setFeedback(`${load.id.toUpperCase()} HIT A ROOT SNAG · SLOWED`, "warning");
-      }
-
-      const collidingPlatform = PLATFORM_LAYOUT.find(
-        (platform) => circleIntersectsPlatform({ ...load.position, radius: load.radius }, platform),
-      );
-      if (collidingPlatform) {
-        movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
-        if (!movement.hitPlatforms.includes(collidingPlatform.id)) {
-          movement.hitPlatforms.push(collidingPlatform.id);
-          if (applyLoadImpact(load, movement)) return;
-          setFeedback(`${load.id.toUpperCase()} BRUSHED ${collidingPlatform.label} · GUIDED CLEAR`, "warning");
+        if (collidingPlatform) {
+          load.position = previousPosition;
+          stopForPathCollision(load, collidingPlatform.label);
+          return;
         }
 
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          movement.laneOffset *= 0.5;
-          load.position = {
-            x: point.x + point.normalX * movement.laneOffset,
-            y: point.y + point.normalY * movement.laneOffset,
-          };
-          if (!circleIntersectsPlatform({ ...load.position, radius: load.radius }, collidingPlatform)) break;
-        }
-      }
-
-      if (load.position.x < load.radius || load.position.x > WORLD_WIDTH - load.radius
-        || load.position.y < load.radius || load.position.y > WORLD_HEIGHT - load.radius) {
-        load.position.x = Math.max(load.radius, Math.min(WORLD_WIDTH - load.radius, load.position.x));
-        load.position.y = Math.max(load.radius, Math.min(WORLD_HEIGHT - load.radius, load.position.y));
-        movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
-        if (!movement.hitBoundary) {
-          movement.hitBoundary = true;
-          if (applyLoadImpact(load, movement)) return;
+        if (load.position.x < load.radius || load.position.x > WORLD_WIDTH - load.radius
+          || load.position.y < load.radius || load.position.y > WORLD_HEIGHT - load.radius) {
+          load.position = previousPosition;
+          stopForPathCollision(load, "GROVE EDGE");
+          return;
         }
       }
 
@@ -593,6 +722,19 @@
         load.routeIndex = movement.toNodeIndex;
       } else {
         if (completeTutorialMovement(load, movement)) return;
+        const chuteZone = CHUTE_ZONES[load.targetChute];
+        if (!isInside(load.position, chuteZone)) {
+          stopForPathCollision(load, `OUTPUT ${load.targetChute} DOCK`);
+          return;
+        }
+        if (gameState.currentLevel === 2
+          && gameState.sporeCycle.blockedChute === load.targetChute) {
+          stopAtDeadEnd(
+            load,
+            DEAD_END_SECTIONS.find((section) => section.chute === load.targetChute),
+          );
+          return;
+        }
         load.routeIndex = gameState.nodes.length;
         load.status = "delivered";
         if (!load.deliveryRecorded) {
@@ -610,25 +752,23 @@
       load.movement = null;
     }
 
-    for (let firstIndex = 0; firstIndex < gameState.loads.length; firstIndex += 1) {
-      for (let secondIndex = firstIndex + 1; secondIndex < gameState.loads.length; secondIndex += 1) {
-        const first = gameState.loads[firstIndex];
-        const second = gameState.loads[secondIndex];
-        if (!circlesOverlap(
-          { ...first.position, radius: first.radius },
-          { ...second.position, radius: second.radius },
+    for (let firstIndex = 0; firstIndex < frameMoves.length; firstIndex += 1) {
+      for (let secondIndex = firstIndex + 1; secondIndex < frameMoves.length; secondIndex += 1) {
+        const firstMove = frameMoves[firstIndex];
+        const secondMove = frameMoves[secondIndex];
+        const first = firstMove.load;
+        const second = secondMove.load;
+        if (!firstMove.movement && !secondMove.movement) continue;
+        if (!movingLoadsOverlap(
+          firstMove.startPosition,
+          first.position,
+          first.radius,
+          secondMove.startPosition,
+          second.position,
+          second.radius,
         )) continue;
-
-        if (first.movement && !first.movement.hitLoads.includes(second.id)) {
-          first.movement.hitLoads.push(second.id);
-          if (applyLoadImpact(first, first.movement)) return;
-        }
-        if (second.movement && !second.movement.hitLoads.includes(first.id)) {
-          second.movement.hitLoads.push(first.id);
-          if (applyLoadImpact(second, second.movement)) return;
-        }
-        if (first.movement) first.movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
-        if (second.movement) second.movement.speedMultiplier = LOAD_COLLISION_SLOWDOWN;
+        stopForLoadCollision(first, second);
+        return;
       }
     }
 
@@ -700,6 +840,10 @@
 
   function adjustSelectedNode(axis, amount) {
     if (!canAcceptInput()) return false;
+    if (gameState.loadTransfer) {
+      setFeedback("LOAD IN TRANSIT · ALIGNMENT LOCKED", "warning");
+      return false;
+    }
     const node = selectedNode();
     if (node.mechanismActive) {
       setFeedback("NODE SECURED · LOAD ALREADY PASSED", "warning");
@@ -707,7 +851,10 @@
     }
     const property = axis === "pitch" ? "pitchDegrees" : "rollDegrees";
     const nextAngle = Math.max(-MAX_ANGLE_DEGREES, Math.min(MAX_ANGLE_DEGREES, node[property] + amount));
-    if (nextAngle === node[property]) return false;
+    if (nextAngle === node[property]) {
+      setFeedback(`${axis.toUpperCase()} LIMIT ${node[property] > 0 ? "+" : ""}${node[property]}°`, "warning");
+      return false;
+    }
 
     node[property] = nextAngle;
     updateSelectedMeasurements(node);
@@ -881,11 +1028,17 @@
     const point = worldPointFromPointer(event);
     canvas.focus({ preventScroll: true });
 
-    if (gameState.currentLevel === 1
-      && gameState.outcome === "won"
-      && isInside(point, CONTINUE_BUTTON)) {
-      continueToNextLevel();
-      event.preventDefault();
+    if (gameState.outcome !== null) {
+      if (gameState.currentLevel === 1 && gameState.outcome === "won"
+        && isInside(point, CONTINUE_BUTTON)) {
+        continueToNextLevel();
+        event.preventDefault();
+        return;
+      }
+      if (isInside(point, getResultRestartButton(gameState.currentLevel === 1 && gameState.outcome === "won"))) {
+        resetGame();
+        event.preventDefault();
+      }
       return;
     }
 
@@ -893,6 +1046,15 @@
 
     if (isInside(point, MECHANISM_BUTTON)) {
       activateMechanism();
+      event.preventDefault();
+      return;
+    }
+
+    const load = gameState.loads.find(
+      (candidate) => Math.hypot(candidate.position.x - point.x, candidate.position.y - point.y) <= candidate.radius + 6,
+    );
+    if (load && gameState.currentLevel !== 1) {
+      selectLoad(load.id);
       event.preventDefault();
       return;
     }
@@ -943,6 +1105,11 @@
 
   function handleKeyDown(event) {
     const key = event.key.toLowerCase();
+    if (key === "r") {
+      resetGame();
+      event.preventDefault();
+      return;
+    }
     if (gameState.currentLevel === 1
       && gameState.outcome === "won"
       && (key === "enter" || key === " ")) {
@@ -1134,11 +1301,12 @@
     context.save();
     context.lineCap = "round";
     context.lineJoin = "round";
+    const smoothPoints = smoothRoutePoints(points);
     const stroke = (color, lineWidth, blur, opacity) => {
       context.beginPath();
-      context.moveTo(points[0][0], points[0][1]);
-      for (let index = 1; index < points.length; index += 1) {
-        context.lineTo(points[index][0], points[index][1]);
+      context.moveTo(smoothPoints[0][0], smoothPoints[0][1]);
+      for (let index = 1; index < smoothPoints.length; index += 1) {
+        context.lineTo(smoothPoints[index][0], smoothPoints[index][1]);
       }
       context.strokeStyle = color;
       context.lineWidth = lineWidth;
@@ -1639,6 +1807,16 @@
       : load.status === "delivered" ? "#d6f1b5" : "#b4e99e";
 
     context.save();
+    if (load.id === gameState.selectedLoadId && gameState.currentLevel !== 1) {
+      context.beginPath();
+      context.arc(x, y, load.radius + 5, 0, Math.PI * 2);
+      context.strokeStyle = "#e5f4b7";
+      context.lineWidth = 1;
+      context.shadowColor = "#c8edaa";
+      context.shadowBlur = 8;
+      context.stroke();
+      context.shadowBlur = 0;
+    }
     context.beginPath();
     context.moveTo(x - load.plumbOffset, y - 13);
     context.lineTo(x, y - 4);
@@ -1666,14 +1844,51 @@
     gameState.loads.forEach((load, index) => drawPlumbLoad(load, index));
   }
 
+  function getShortFailureReason() {
+    const reason = gameState.failureReason || "";
+    if (reason.startsWith("SHORT DELIVERY")) {
+      const unmet = Object.entries(gameState.chuteTargets.requirements)
+        .filter(([target, required]) => gameState.chuteTargets.deliveredUnits[target] < required)
+        .map(([target, required]) => `Output ${target} ${gameState.chuteTargets.deliveredUnits[target]}/${required}U`)
+        .join(" · ");
+      return `Supply target missed · ${unmet}.`;
+    }
+    if (reason.startsWith("DEAD END")) return "Cargo entered a dormant-spore dead end; no delivery counted.";
+    if (reason.startsWith("ROUTE BLOCKED")) {
+      const obstacle = reason.split("·")[1]?.split(".")[0]?.trim() || "obstacle";
+      return `Path blocked at ${obstacle}; cargo stopped before delivery.`;
+    }
+    if (reason.startsWith("LOAD COLLISION")) return "Loads collided; both cargos stopped safely.";
+    if (reason.startsWith("TIME LIMIT")) return "The 90-second delivery window expired.";
+    if (reason.startsWith("TUTORIAL")) return "Cargo left the safe route; adjust carefully and try again.";
+    if (reason.includes("exceeded the")) {
+      const load = reason.split(" ")[0] || "Cargo";
+      return `${load} exceeded the ±${ALIGNMENT_TOLERANCE_DEGREES}° balance limit.`;
+    }
+    return "The route could not be completed safely.";
+  }
+
+  function drawResultObjective(label, value, complete, x, y, width) {
+    context.fillStyle = "#d4e4c2";
+    context.font = "600 9px 'Segoe UI', sans-serif";
+    context.textAlign = "left";
+    context.fillText(label, x, y);
+    context.fillStyle = complete ? "#c8edaa" : "#efb980";
+    context.textAlign = "right";
+    context.fillText(value, x + width, y);
+    context.textAlign = "start";
+  }
+
   function drawResultScreen() {
     context.fillStyle = "rgba(3, 10, 7, 0.86)";
     context.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
-    const cardX = 270;
-    const cardY = 184;
-    const cardWidth = 420;
-    const cardHeight = 172;
+    const cardX = 210;
+    const cardY = 112;
+    const cardWidth = 540;
+    const cardHeight = 316;
+    const continueAvailable = gameState.currentLevel === 1 && gameState.outcome === "won";
+    const restartButton = getResultRestartButton(continueAvailable);
     context.beginPath();
     context.roundRect(cardX, cardY, cardWidth, cardHeight, 16);
     context.fillStyle = "rgba(14, 30, 21, 0.97)";
@@ -1682,62 +1897,92 @@
     context.lineWidth = 1.5;
     context.stroke();
 
-    const shortDelivery = gameState.failureReason
-      && gameState.failureReason.startsWith("SHORT DELIVERY");
-    const deadEndFailure = gameState.failureReason
-      && gameState.failureReason.startsWith("DEAD END");
-    const tutorialFailure = gameState.failureReason
-      && gameState.failureReason.startsWith("TUTORIAL");
-    const timeFailure = gameState.failureReason
-      && gameState.failureReason.startsWith("TIME LIMIT");
-    const continueAvailable = gameState.outcome === "won" && gameState.currentLevel === 1;
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
     context.textAlign = "center";
     context.fillText(
-      continueAvailable
-        ? "TUTORIAL COMPLETE"
-        : gameState.outcome === "won"
-          ? "DELIVERY COMPLETE"
-          : deadEndFailure
-            ? "DEAD END BLOCKED"
-            : tutorialFailure
-              ? "TUTORIAL RETRY"
-              : timeFailure ? "TIME EXPIRED" : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
+      gameState.outcome === "won"
+        ? continueAvailable ? "TUTORIAL COMPLETE" : "DELIVERY COMPLETE"
+        : gameState.currentLevel === 1 ? "TUTORIAL INCOMPLETE" : "DELIVERY STOPPED",
       WORLD_WIDTH / 2,
-      cardY + 58,
+      cardY + 42,
     );
-    context.fillStyle = "#b6c8a4";
-    context.font = "11px 'Segoe UI', sans-serif";
-    context.fillText(
-      continueAvailable
-        ? "SAFE ROUTE · LOAD DELIVERED"
-        : gameState.outcome === "won"
-          ? "BOTH TARGETS MET · LOADS DELIVERED STABLE"
-          : `LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`,
-      WORLD_WIDTH / 2,
-      cardY + 91,
-    );
-    context.fillStyle = "#8ea287";
-    context.font = "9px 'Segoe UI', sans-serif";
+    context.fillStyle = "#d4e4c2";
+    context.font = "600 10px 'Segoe UI', sans-serif";
     context.fillText(
       gameState.outcome === "won"
-        ? gameState.currentLevel === 1
-          ? `OUTPUT A · ${gameState.chuteTargets.deliveredUnits.A}/${gameState.chuteTargets.requirements.A} UNITS`
-          : `OUTPUT A ${gameState.chuteTargets.deliveredUnits.A}/${gameState.chuteTargets.requirements.A}U · OUTPUT B ${gameState.chuteTargets.deliveredUnits.B}/${gameState.chuteTargets.requirements.B}U`
-        : gameState.failureReason || "Reset the stage to begin another run.",
+        ? continueAvailable ? "SAFE ROUTE · LOAD DELIVERED" : "BOTH CHUTE TARGETS MET · LOADS STABLE"
+        : getShortFailureReason(),
       WORLD_WIDTH / 2,
-      cardY + 122,
+      cardY + 70,
     );
+    context.fillStyle = "#9eb58f";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.letterSpacing = "1px";
+    context.fillText("FINAL OBJECTIVES", WORLD_WIDTH / 2, cardY + 112);
+    context.letterSpacing = "0px";
+
+    const rowX = cardX + 42;
+    const rowWidth = cardWidth - 84;
+    if (gameState.currentLevel === 1) {
+      const tutorial = gameState.objectives.tutorial;
+      const nodesComplete = tutorial.alignedNodes >= gameState.nodes.length;
+      const safeRouteComplete = tutorial.safeMoves >= gameState.nodes.length && tutorial.delivered;
+      drawResultObjective(
+        "ALIGNMENT NODES",
+        `${tutorial.alignedNodes}/${gameState.nodes.length} ALIGNED · ${nodesComplete ? "MET" : "NOT MET"}`,
+        nodesComplete,
+        rowX,
+        cardY + 141,
+        rowWidth,
+      );
+      drawResultObjective(
+        "SAFE ROUTE + OUTPUT A",
+        `${tutorial.safeMoves}/${gameState.nodes.length} SAFE · ${gameState.chuteTargets.deliveredUnits.A}/${gameState.chuteTargets.requirements.A}U`,
+        safeRouteComplete,
+        rowX,
+        cardY + 164,
+        rowWidth,
+      );
+    } else {
+      const deliveredA = gameState.chuteTargets.deliveredUnits.A;
+      const deliveredB = gameState.chuteTargets.deliveredUnits.B;
+      const requiredA = gameState.chuteTargets.requirements.A;
+      const requiredB = gameState.chuteTargets.requirements.B;
+      const stableCount = gameState.loads.filter((load) => load.status === "stable" || load.status === "delivered").length;
+      drawResultObjective(
+        "OUTPUT A",
+        `${deliveredA}/${requiredA} UNITS · ${deliveredA >= requiredA ? "MET" : "NOT MET"}`,
+        deliveredA >= requiredA,
+        rowX,
+        cardY + 137,
+        rowWidth,
+      );
+      drawResultObjective(
+        "OUTPUT B",
+        `${deliveredB}/${requiredB} UNITS · ${deliveredB >= requiredB ? "MET" : "NOT MET"}`,
+        deliveredB >= requiredB,
+        rowX,
+        cardY + 159,
+        rowWidth,
+      );
+      const timeStatus = gameState.timers.remainingSeconds === null
+        ? ""
+        : ` · ${Math.ceil(gameState.timers.remainingSeconds)}S LEFT`;
+      drawResultObjective(
+        "LOAD STABILITY",
+        `${stableCount}/${gameState.loads.length} STABLE${timeStatus}`,
+        stableCount === gameState.loads.length,
+        rowX,
+        cardY + 181,
+        rowWidth,
+      );
+    }
+
+    const buttonY = CONTINUE_BUTTON.y;
     if (continueAvailable) {
       context.beginPath();
-      context.roundRect(
-        CONTINUE_BUTTON.x,
-        CONTINUE_BUTTON.y,
-        CONTINUE_BUTTON.width,
-        CONTINUE_BUTTON.height,
-        7,
-      );
+      context.roundRect(CONTINUE_BUTTON.x, buttonY, CONTINUE_BUTTON.width, CONTINUE_BUTTON.height, 7);
       context.fillStyle = "#567c50";
       context.fill();
       context.strokeStyle = "#c4edaa";
@@ -1745,12 +1990,20 @@
       context.stroke();
       context.fillStyle = "#edf5df";
       context.font = "700 9px 'Segoe UI', sans-serif";
-      context.fillText(
-        "CONTINUE TO LEVEL 2 · ENTER",
-        CONTINUE_BUTTON.x + CONTINUE_BUTTON.width / 2,
-        CONTINUE_BUTTON.y + 19,
-      );
+      context.textAlign = "center";
+      context.fillText("CONTINUE TO LEVEL 2 · ENTER", CONTINUE_BUTTON.x + CONTINUE_BUTTON.width / 2, buttonY + 21);
     }
+    context.beginPath();
+    context.roundRect(restartButton.x, restartButton.y, restartButton.width, restartButton.height, 7);
+    context.fillStyle = "rgba(49, 66, 49, 0.96)";
+    context.fill();
+    context.strokeStyle = "#9eb58f";
+    context.lineWidth = 1;
+    context.stroke();
+    context.fillStyle = "#edf5df";
+    context.font = "700 9px 'Segoe UI', sans-serif";
+    context.textAlign = "center";
+    context.fillText("RESTART LEVEL · R", restartButton.x + restartButton.width / 2, restartButton.y + 21);
     context.textAlign = "start";
   }
 
