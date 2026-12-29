@@ -13,6 +13,7 @@
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const LEVEL_COUNT = 2;
   const ALIGNMENT_TOLERANCE_DEGREES = 2;
+  const SWITCHBACK_NODE_INDEX = 2;
   const MAX_ANGLE_DEGREES = 45;
   const NODE_LAYOUT = [
     { id: "entry", label: "ENTRY NODE", x: 196, y: 397, targetPitch: 0, targetRoll: 0 },
@@ -73,7 +74,9 @@
   ];
   const NODE_PANEL = { x: 704, y: 232, width: 230, height: 195 };
   const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 112 };
+  const LEVEL_OBJECTIVES_PANEL = { x: 270, y: 83, width: 420, height: 47 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
+  const CONTINUE_BUTTON = { x: 355, y: 324, width: 250, height: 29 };
   const CHUTE_HIT_AREAS = [
     { target: "A", x: 736, y: 103, width: 68, height: 87 },
     { target: "B", x: 824, y: 103, width: 68, height: 87 },
@@ -143,6 +146,19 @@
         deliveredUnits: { A: 0, B: 0 },
         selected: "A",
       },
+      objectives: {
+        switchback: {
+          status: "pending",
+          grade: null,
+          safe: false,
+          worstError: null,
+          loadResults: {},
+        },
+        supply: {
+          status: "pending",
+          requirements: { ...CHUTE_REQUIREMENTS },
+        },
+      },
       timers: {
         elapsedSeconds: 0,
         levelElapsedSeconds: 0,
@@ -157,6 +173,12 @@
     previousTime = 0;
     elapsed = 0;
     return gameState;
+  }
+
+  function continueToNextLevel() {
+    if (gameState.currentLevel !== 1 || gameState.outcome !== "won") return false;
+    resetGame(2);
+    return true;
   }
 
   function setGameOutcome(outcome) {
@@ -343,6 +365,43 @@
     return false;
   }
 
+  function recordSwitchbackLoad(load, movement) {
+    if (gameState.currentLevel !== 1
+      || movement.fromNodeIndex !== SWITCHBACK_NODE_INDEX
+      || movement.toNodeIndex !== SWITCHBACK_NODE_INDEX + 1) return;
+
+    const hadContact = movement.speedMultiplier < 1
+      || movement.hitHazards.length > 0
+      || movement.hitPlatforms.length > 0
+      || movement.hitLoads.length > 0
+      || movement.missedDock
+      || movement.hitBoundary;
+    gameState.objectives.switchback.loadResults[load.id] = {
+      worstError: Math.max(
+        Math.abs(load.balance.pitchError),
+        Math.abs(load.balance.rollError),
+      ),
+      hadContact,
+    };
+  }
+
+  function completeSwitchbackAssessment() {
+    const objective = gameState.objectives.switchback;
+    const results = Object.values(objective.loadResults);
+    if (results.length !== gameState.loads.length) return;
+
+    const worstError = Math.max(...results.map((result) => result.worstError));
+    const hadContact = results.some((result) => result.hadContact);
+    objective.worstError = worstError;
+    objective.grade = hadContact ? "C" : worstError <= 0.5 ? "A" : worstError <= 1 ? "B" : "C";
+    objective.safe = objective.grade === "A" || objective.grade === "B";
+    objective.status = objective.safe ? "complete" : "failed";
+    setFeedback(
+      `SWITCHBACK GRADE ${objective.grade} · ${objective.safe ? "SAFE" : "UNSAFE"}`,
+      objective.safe ? "progress" : "warning",
+    );
+  }
+
   function circleIntersectsPlatform(circle, platform) {
     const closestX = Math.max(platform.x, Math.min(circle.x, platform.x + platform.width));
     const closestY = Math.max(platform.y, Math.min(circle.y, platform.y + platform.height));
@@ -437,10 +496,12 @@
       if (movement.toNodeIndex !== null) {
         const dock = gameState.nodes[movement.toNodeIndex];
         if (!circlesOverlap({ ...load.position, radius: load.radius }, { x: dock.x, y: dock.y, radius: 12 })) {
+          movement.missedDock = true;
           if (applyLoadImpact(load, movement)) return;
           setFeedback(`${load.id.toUpperCase()} MISSED NODE DOCK · AT RISK`, "warning");
         }
         load.routeIndex = movement.toNodeIndex;
+        recordSwitchbackLoad(load, movement);
       } else {
         load.routeIndex = gameState.nodes.length;
         load.status = "delivered";
@@ -486,7 +547,11 @@
       const nextNode = gameState.nodes[transfer.toNodeIndex];
       gameState.selectedNodeId = nextNode.id;
       updateSelectedMeasurements(nextNode);
-      setFeedback(`LOADS ARRIVED · ${nextNode.label}`, "progress");
+      if (transfer.fromNodeIndex === SWITCHBACK_NODE_INDEX) {
+        completeSwitchbackAssessment();
+      } else {
+        setFeedback(`LOADS ARRIVED · ${nextNode.label}`, "progress");
+      }
       return;
     }
 
@@ -494,9 +559,16 @@
     const unmetChutes = Object.entries(gameState.chuteTargets.requirements)
       .filter(([target, required]) => gameState.chuteTargets.deliveredUnits[target] < required);
     if (unmetChutes.length > 0) {
+      gameState.objectives.supply.status = "failed";
       gameState.failureReason = `SHORT DELIVERY · ${unmetChutes
         .map(([target, required]) => `OUTPUT ${target} ${gameState.chuteTargets.deliveredUnits[target]}/${required}U REQUIRED`)
         .join(" · ")}`;
+      setGameOutcome("lost");
+      return;
+    }
+    gameState.objectives.supply.status = "complete";
+    if (gameState.currentLevel === 1 && !gameState.objectives.switchback.safe) {
+      gameState.failureReason = `SWITCHBACK GRADE ${gameState.objectives.switchback.grade || "INCOMPLETE"} · A SAFE PASS IS REQUIRED.`;
       setGameOutcome("lost");
       return;
     }
@@ -590,6 +662,12 @@
       0.5,
       1 - largestError / (ALIGNMENT_TOLERANCE_DEGREES * 2),
     );
+    if (gameState.currentLevel === 1) {
+      gameState.objectives.supply.status = "in_progress";
+      if (gameState.loadProgress === SWITCHBACK_NODE_INDEX) {
+        gameState.objectives.switchback.status = "in_progress";
+      }
+    }
     gameState.loads.forEach((load, index) => {
       const route = isLastNode
         ? getLoadRoute(gameState.loadProgress, toNodeIndex, load.targetChute)
@@ -608,6 +686,7 @@
         route,
         routeLength,
         distance: 0,
+        fromNodeIndex: gameState.loadProgress,
         delaySeconds: LOAD_LAYOUT[index].delaySeconds,
         speed: LOAD_SPEED,
         alignmentFactor,
@@ -670,9 +749,18 @@
   let dragState = null;
 
   function handlePointerDown(event) {
-    if (!canAcceptInput()) return;
     const point = worldPointFromPointer(event);
     canvas.focus({ preventScroll: true });
+
+    if (gameState.currentLevel === 1
+      && gameState.outcome === "won"
+      && isInside(point, CONTINUE_BUTTON)) {
+      continueToNextLevel();
+      event.preventDefault();
+      return;
+    }
+
+    if (!canAcceptInput()) return;
 
     if (isInside(point, MECHANISM_BUTTON)) {
       activateMechanism();
@@ -725,9 +813,16 @@
   }
 
   function handleKeyDown(event) {
+    const key = event.key.toLowerCase();
+    if (gameState.currentLevel === 1
+      && gameState.outcome === "won"
+      && (key === "enter" || key === " ")) {
+      continueToNextLevel();
+      event.preventDefault();
+      return;
+    }
     if (!canAcceptInput()) return;
 
-    const key = event.key.toLowerCase();
     const nodeIndex = Number(key) - 1;
     if (Number.isInteger(nodeIndex) && nodeIndex >= 0 && nodeIndex < gameState.nodes.length) {
       selectNode(gameState.nodes[nodeIndex].id);
@@ -1425,19 +1520,32 @@
       && gameState.failureReason.startsWith("SHORT DELIVERY");
     const deadEndFailure = gameState.failureReason
       && gameState.failureReason.startsWith("DEAD END");
+    const switchbackFailure = gameState.failureReason
+      && gameState.failureReason.startsWith("SWITCHBACK");
+    const continueAvailable = gameState.outcome === "won" && gameState.currentLevel === 1;
     context.fillStyle = gameState.outcome === "won" ? "#d8f1ba" : "#f0c2a8";
     context.font = "600 22px 'Segoe UI', sans-serif";
     context.textAlign = "center";
     context.fillText(
-      gameState.outcome === "won"
-        ? "GROVE STABLE"
-        : deadEndFailure ? "DEAD END BLOCKED" : shortDelivery ? "DELIVERY UNBALANCED" : "LOAD UNSTABLE",
+      continueAvailable
+        ? "LEVEL 1 COMPLETE"
+        : gameState.outcome === "won"
+          ? "GROVE STABLE"
+          : deadEndFailure
+            ? "DEAD END BLOCKED"
+            : shortDelivery ? "DELIVERY UNBALANCED" : switchbackFailure ? "SWITCHBACK UNSAFE" : "LOAD UNSTABLE",
       WORLD_WIDTH / 2,
       cardY + 58,
     );
     context.fillStyle = "#b6c8a4";
     context.font = "11px 'Segoe UI', sans-serif";
-    context.fillText(`LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`, WORLD_WIDTH / 2, cardY + 91);
+    context.fillText(
+      continueAvailable
+        ? `SWITCHBACK GRADE ${gameState.objectives.switchback.grade} · SAFE PASS`
+        : `LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`,
+      WORLD_WIDTH / 2,
+      cardY + 91,
+    );
     context.fillStyle = "#8ea287";
     context.font = "9px 'Segoe UI', sans-serif";
     context.fillText(
@@ -1447,6 +1555,28 @@
       WORLD_WIDTH / 2,
       cardY + 122,
     );
+    if (continueAvailable) {
+      context.beginPath();
+      context.roundRect(
+        CONTINUE_BUTTON.x,
+        CONTINUE_BUTTON.y,
+        CONTINUE_BUTTON.width,
+        CONTINUE_BUTTON.height,
+        7,
+      );
+      context.fillStyle = "#567c50";
+      context.fill();
+      context.strokeStyle = "#c4edaa";
+      context.lineWidth = 1;
+      context.stroke();
+      context.fillStyle = "#edf5df";
+      context.font = "700 9px 'Segoe UI', sans-serif";
+      context.fillText(
+        "CONTINUE TO LEVEL 2 · ENTER",
+        CONTINUE_BUTTON.x + CONTINUE_BUTTON.width / 2,
+        CONTINUE_BUTTON.y + 19,
+      );
+    }
     context.textAlign = "start";
   }
 
@@ -1607,6 +1737,68 @@
     );
   }
 
+  function drawLevelObjectives() {
+    if (gameState.currentLevel !== 1) return;
+
+    const panel = LEVEL_OBJECTIVES_PANEL;
+    const switchback = gameState.objectives.switchback;
+    const deliveredA = gameState.chuteTargets.deliveredUnits.A;
+    const deliveredB = gameState.chuteTargets.deliveredUnits.B;
+    const requiredA = gameState.chuteTargets.requirements.A;
+    const requiredB = gameState.chuteTargets.requirements.B;
+    const requiredTotal = requiredA + requiredB;
+    const deliveredTowardTargets = Math.min(deliveredA, requiredA) + Math.min(deliveredB, requiredB);
+    const switchbackProgress = switchback.status === "complete" ? 1 : switchback.status === "in_progress" ? 0.55 : 0;
+    const switchbackText = switchback.status === "complete"
+      ? `GRADE ${switchback.grade} · SAFE`
+      : switchback.status === "failed"
+        ? `GRADE ${switchback.grade} · UNSAFE`
+        : switchback.status === "in_progress" ? "IN ROUTE" : "PENDING";
+
+    context.fillStyle = "rgba(6, 16, 12, 0.88)";
+    context.strokeStyle = "rgba(169, 190, 132, 0.34)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(panel.x, panel.y, panel.width, panel.height, 8);
+    context.fill();
+    context.stroke();
+
+    context.fillStyle = "#a9bd92";
+    context.font = "600 7px 'Segoe UI', sans-serif";
+    context.fillText("LEVEL 1 OBJECTIVES", panel.x + 12, panel.y + 11);
+    context.textAlign = "right";
+    context.fillText("SAFE GRADE: ≤1° + NO CONTACT", panel.x + panel.width - 12, panel.y + 11);
+    context.textAlign = "start";
+
+    context.fillStyle = "#d4e4c2";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.fillText("SWITCHBACK", panel.x + 12, panel.y + 24);
+    context.fillText(
+      `SUPPLY  A ${deliveredA}/${requiredA}U · B ${deliveredB}/${requiredB}U`,
+      panel.x + 216,
+      panel.y + 24,
+    );
+
+    context.fillStyle = switchback.status === "failed" ? "#efb980" : "#c8e8ad";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.fillText(switchbackText, panel.x + 12, panel.y + 36);
+    context.fillStyle = deliveredTowardTargets >= requiredTotal ? "#c8e8ad" : "#b9d39f";
+    context.fillText(`${deliveredTowardTargets}/${requiredTotal} UNITS`, panel.x + 216, panel.y + 36);
+
+    context.fillStyle = "rgba(133, 157, 121, 0.24)";
+    context.fillRect(panel.x + 12, panel.y + 41, 183, 3);
+    context.fillRect(panel.x + 216, panel.y + 41, panel.width - 228, 3);
+    context.fillStyle = switchback.status === "failed" ? "#efb980" : "#a8cf88";
+    context.fillRect(panel.x + 12, panel.y + 41, 183 * switchbackProgress, 3);
+    context.fillStyle = "#a8cf88";
+    context.fillRect(
+      panel.x + 216,
+      panel.y + 41,
+      (panel.width - 228) * Math.min(deliveredTowardTargets / requiredTotal, 1),
+      3,
+    );
+  }
+
   function draw(time) {
     context.setTransform(window.devicePixelRatio > 2 ? 2 : window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio > 2 ? 2 : window.devicePixelRatio || 1, 0, 0);
     context.fillStyle = "#08130f";
@@ -1627,6 +1819,7 @@
     context.letterSpacing = "0px";
 
     drawInstrument();
+    drawLevelObjectives();
     drawSupplyFlow();
     drawNodePanel();
     if (gameState.outcome !== null) drawResultScreen();
