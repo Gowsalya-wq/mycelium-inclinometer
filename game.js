@@ -12,9 +12,11 @@
   }));
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const LEVEL_COUNT = 2;
-  const LEVEL_TWO_TIME_LIMIT_SECONDS = 90;
+  const LEVEL_TWO_TIME_LIMIT_SECONDS = 75;
   const ALIGNMENT_TOLERANCE_DEGREES = 2;
+  const TUTORIAL_ALIGNMENT_TOLERANCE_DEGREES = 3;
   const MAX_ANGLE_DEGREES = 45;
+  const PORTRAIT_PROMPT_MAX_WIDTH = 900;
   const NODE_LAYOUT = [
     { id: "entry", label: "ENTRY NODE", x: 196, y: 397, targetPitch: 0, targetRoll: 0 },
     { id: "lower", label: "LOWER JUNCTION", x: 394, y: 326, targetPitch: 2, targetRoll: -3 },
@@ -319,6 +321,7 @@
   }
 
   function updateGameState(deltaSeconds) {
+    if (!isLandscapeViewportReady()) return;
     if (gameState.feedback) {
       gameState.feedback.remainingSeconds -= deltaSeconds;
       if (gameState.feedback.remainingSeconds <= 0) gameState.feedback = null;
@@ -442,7 +445,19 @@
   }
 
   function canAcceptInput() {
-    return gameState.gameMode === "playing" && gameState.outcome === null;
+    return isLandscapeViewportReady()
+      && gameState.gameMode === "playing"
+      && gameState.outcome === null;
+  }
+
+  function isLandscapeViewportReady() {
+    return !(window.innerHeight > window.innerWidth && window.innerWidth <= PORTRAIT_PROMPT_MAX_WIDTH);
+  }
+
+  function getAlignmentTolerance() {
+    return gameState.currentLevel === 1
+      ? TUTORIAL_ALIGNMENT_TOLERANCE_DEGREES
+      : ALIGNMENT_TOLERANCE_DEGREES;
   }
 
   function selectedNode() {
@@ -452,8 +467,9 @@
   function getAlignment(node) {
     const pitchError = node.pitchDegrees - node.targetPitch;
     const rollError = node.rollDegrees - node.targetRoll;
-    const inTolerance = Math.abs(pitchError) <= ALIGNMENT_TOLERANCE_DEGREES
-      && Math.abs(rollError) <= ALIGNMENT_TOLERANCE_DEGREES;
+    const tolerance = getAlignmentTolerance();
+    const inTolerance = Math.abs(pitchError) <= tolerance
+      && Math.abs(rollError) <= tolerance;
     const largestError = Math.max(Math.abs(pitchError), Math.abs(rollError));
 
     return {
@@ -557,14 +573,15 @@
   }
 
   function isLoadWithinBalanceLimit(load) {
-    return Math.abs(load.balance.pitchError) <= ALIGNMENT_TOLERANCE_DEGREES
-      && Math.abs(load.balance.rollError) <= ALIGNMENT_TOLERANCE_DEGREES;
+    const tolerance = getAlignmentTolerance();
+    return Math.abs(load.balance.pitchError) <= tolerance
+      && Math.abs(load.balance.rollError) <= tolerance;
   }
 
   function stopWithLoadFailure(load) {
     if (gameState.outcome !== null) return;
     load.status = "failed";
-    gameState.failureReason = `${load.id.toUpperCase()} exceeded the ±${ALIGNMENT_TOLERANCE_DEGREES}° balance limit. All movement stopped.`;
+    gameState.failureReason = `${load.id.toUpperCase()} exceeded the ±${getAlignmentTolerance()}° balance limit. All movement stopped.`;
     stopAllLoads(load);
     setGameOutcome("lost");
   }
@@ -983,7 +1000,7 @@
     updateSelectedMeasurements(node);
     if (!alignment.inTolerance) {
       setFeedback(
-        `MISALIGNED · P ${formatAngle(alignment.pitchError)} / R ${formatAngle(alignment.rollError)} · LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}°`,
+        `MISALIGNED · P ${formatAngle(alignment.pitchError)} / R ${formatAngle(alignment.rollError)} · LIMIT ±${getAlignmentTolerance()}°`,
         "warning",
       );
       return false;
@@ -993,7 +1010,7 @@
     const largestError = Math.max(Math.abs(alignment.pitchError), Math.abs(alignment.rollError));
     const alignmentFactor = Math.max(
       0.5,
-      1 - largestError / (ALIGNMENT_TOLERANCE_DEGREES * 2),
+      1 - largestError / (getAlignmentTolerance() * 2),
     );
     if (gameState.currentLevel === 2 && isLastNode) {
       const unmetTargets = Object.entries(gameState.chuteTargets.requirements)
@@ -1116,13 +1133,26 @@
       && point.y <= rectangle.y + rectangle.height;
   }
 
+  function isInsidePointerTarget(point, rectangle, minimumScreenSize = 44) {
+    const minimumWorldSize = minimumScreenSize / scale;
+    const width = Math.max(rectangle.width, minimumWorldSize);
+    const height = Math.max(rectangle.height, minimumWorldSize);
+    const expanded = {
+      x: rectangle.x - (width - rectangle.width) / 2,
+      y: rectangle.y - (height - rectangle.height) / 2,
+      width,
+      height,
+    };
+    return isInside(point, expanded);
+  }
+
   let dragState = null;
 
   function handlePointerDown(event) {
     const point = worldPointFromPointer(event);
     canvas.focus({ preventScroll: true });
 
-    if (isInside(point, AUDIO_BUTTON)) {
+    if (isInsidePointerTarget(point, AUDIO_BUTTON)) {
       toggleAudio();
       event.preventDefault();
       return;
@@ -1130,12 +1160,12 @@
 
     if (gameState.outcome !== null) {
       if (gameState.currentLevel === 1 && gameState.outcome === "won"
-        && isInside(point, CONTINUE_BUTTON)) {
+        && isInsidePointerTarget(point, CONTINUE_BUTTON)) {
         continueToNextLevel();
         event.preventDefault();
         return;
       }
-      if (isInside(point, getResultRestartButton(gameState.currentLevel === 1 && gameState.outcome === "won"))) {
+      if (isInsidePointerTarget(point, getResultRestartButton(gameState.currentLevel === 1 && gameState.outcome === "won"))) {
         resetGame();
         event.preventDefault();
       }
@@ -1144,31 +1174,48 @@
 
     if (!canAcceptInput()) return;
 
-    if (isInside(point, MECHANISM_BUTTON)) {
+    if (isInsidePointerTarget(point, MECHANISM_BUTTON)) {
       activateMechanism();
       event.preventDefault();
       return;
     }
 
-    const load = gameState.loads.find(
-      (candidate) => Math.hypot(candidate.position.x - point.x, candidate.position.y - point.y) <= candidate.radius + 6,
-    );
-    if (load && gameState.currentLevel !== 1) {
-      selectLoad(load.id);
-      event.preventDefault();
-      return;
-    }
-
-    const chute = CHUTE_HIT_AREAS.find((area) => isInside(point, area));
+    const chute = CHUTE_HIT_AREAS.find((area) => isInsidePointerTarget(point, area));
     if (chute) {
       selectChute(chute.target);
       event.preventDefault();
       return;
     }
 
-    const node = gameState.nodes.find(
-      (candidate) => Math.hypot(candidate.x - point.x, candidate.y - point.y) <= 16,
-    );
+    const nodeHitRadius = Math.max(16, 22 / scale);
+    const closestNode = gameState.nodes
+      .map((candidate) => ({
+        candidate,
+        distance: Math.hypot(candidate.x - point.x, candidate.y - point.y),
+        hitRadius: nodeHitRadius,
+      }))
+      .filter(({ distance }) => distance <= nodeHitRadius)
+      .sort((first, second) => first.distance - second.distance)[0];
+    const closestLoad = gameState.currentLevel === 1
+      ? null
+      : gameState.loads
+        .map((candidate) => ({
+          candidate,
+          distance: Math.hypot(candidate.position.x - point.x, candidate.position.y - point.y),
+          hitRadius: Math.max(candidate.radius + 6, 22 / scale),
+        }))
+        .filter(({ distance, hitRadius }) => distance <= hitRadius)
+        .sort((first, second) => first.distance / first.hitRadius - second.distance / second.hitRadius)[0];
+
+    if (closestLoad
+      && (!closestNode || closestLoad.distance / closestLoad.hitRadius
+        < closestNode.distance / closestNode.hitRadius)) {
+      selectLoad(closestLoad.candidate.id);
+      event.preventDefault();
+      return;
+    }
+
+    const node = closestNode?.candidate;
     if (!node) return;
 
     selectNode(node.id);
@@ -1784,8 +1831,8 @@
         ? "NODE SECURED · LOAD PASSED"
         : isCurrentNode
           ? alignment.inTolerance
-            ? `BALANCED ${gameState.loadBalance.percentage}% · WITHIN ±${ALIGNMENT_TOLERANCE_DEGREES}°`
-            : `OUT OF RANGE · LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}° / AXIS`
+            ? `BALANCED ${gameState.loadBalance.percentage}% · WITHIN ±${getAlignmentTolerance()}°`
+            : `OUT OF RANGE · LIMIT ±${getAlignmentTolerance()}° / AXIS`
           : `WAIT FOR ${gameState.nodes[gameState.loadProgress]?.label ?? "OUTPUT"}`;
     context.fillStyle = alignment.inTolerance ? "#c8e8ad" : "#efb980";
     context.font = "600 8px 'Segoe UI', sans-serif";
@@ -1817,8 +1864,8 @@
     context.font = "7px 'Segoe UI', sans-serif";
     context.fillText(
       gameState.currentLevel === 1
-        ? `LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}° · ARROWS ALIGN · ROUTE FIXED`
-        : `LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}° · Q/E PICK CARGO · A/B ROUTE`,
+        ? `LIMIT ±${getAlignmentTolerance()}° · ARROWS ALIGN · ROUTE FIXED`
+        : `LIMIT ±${getAlignmentTolerance()}° · Q/E PICK CARGO · A/B ROUTE`,
       panel.x + 14,
       panel.y + 151,
     );
@@ -2025,11 +2072,11 @@
       return `Path blocked at ${obstacle}; cargo stopped before delivery.`;
     }
     if (reason.startsWith("LOAD COLLISION")) return "Loads collided; both cargos stopped safely.";
-    if (reason.startsWith("TIME LIMIT")) return "The 90-second delivery window expired.";
+    if (reason.startsWith("TIME LIMIT")) return `The ${LEVEL_TWO_TIME_LIMIT_SECONDS}-second delivery window expired.`;
     if (reason.startsWith("TUTORIAL")) return "Cargo left the safe route; adjust carefully and try again.";
     if (reason.includes("exceeded the")) {
       const load = reason.split(" ")[0] || "Cargo";
-      return `${load} exceeded the ±${ALIGNMENT_TOLERANCE_DEGREES}° balance limit.`;
+      return `${load} exceeded the ±${getAlignmentTolerance()}° balance limit.`;
     }
     return "The route could not be completed safely.";
   }
