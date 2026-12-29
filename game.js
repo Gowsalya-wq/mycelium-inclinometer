@@ -40,15 +40,18 @@
     { id: "split", x: 625, y: 154, width: 112, height: 19, label: "SPLIT" },
   ];
   const LOAD_LAYOUT = [
-    { id: "load-01", radius: 4, laneOffset: -9, delaySeconds: 0 },
-    { id: "load-02", radius: 4, laneOffset: 9, delaySeconds: 0.32 },
+    { id: "load-01", radius: 4, laneOffset: -9, delaySeconds: 0, materialUnits: 10 },
+    { id: "load-02", radius: 4, laneOffset: 9, delaySeconds: 0.32, materialUnits: 10 },
   ];
+  const TOTAL_MATERIAL_UNITS = LOAD_LAYOUT.reduce((total, load) => total + load.materialUnits, 0);
+  const MAX_FLOW_UNITS_PER_SECOND = 50;
   const LOAD_SPEED = 210;
   const LOAD_COLLISION_SLOWDOWN = 0.55;
   const ROUTE_HAZARDS = [
     { id: "thorn-snag", x: 541, y: 253, radius: 4 },
   ];
   const NODE_PANEL = { x: 704, y: 232, width: 230, height: 195 };
+  const FLOW_PANEL = { x: 42, y: 183, width: 218, height: 112 };
   const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
   const CHUTE_HIT_AREAS = [
     { target: "A", x: 736, y: 103, width: 68, height: 87 },
@@ -104,6 +107,11 @@
       },
       supplyThroughput: {
         unitsPerSecond: 0,
+        peakUnitsPerSecond: 0,
+        totalUnits: TOTAL_MATERIAL_UNITS,
+        deliveredUnits: 0,
+        inTransitUnits: 0,
+        unitsInNetwork: TOTAL_MATERIAL_UNITS,
         loadsDelivered: 0,
       },
       chuteTargets: {
@@ -142,11 +150,41 @@
       gameState.feedback.remainingSeconds -= deltaSeconds;
       if (gameState.feedback.remainingSeconds <= 0) gameState.feedback = null;
     }
-    if (gameState.gameMode !== "playing") return;
+    if (gameState.gameMode !== "playing") {
+      updateSupplyFlow();
+      return;
+    }
 
     gameState.timers.elapsedSeconds += deltaSeconds;
     gameState.timers.levelElapsedSeconds += deltaSeconds;
     advanceLoads(deltaSeconds);
+    updateSupplyFlow();
+  }
+
+  function updateSupplyFlow() {
+    let unitsPerSecond = 0;
+    let inTransitUnits = 0;
+    for (const load of gameState.loads) {
+      if (!load.movement || load.movement.delaySeconds > 0) continue;
+      const movement = load.movement;
+      inTransitUnits += load.materialUnits;
+      unitsPerSecond += load.materialUnits
+        * movement.speed
+        * movement.alignmentFactor
+        * movement.speedMultiplier
+        / movement.routeLength;
+    }
+
+    gameState.supplyThroughput.unitsPerSecond = unitsPerSecond;
+    gameState.supplyThroughput.inTransitUnits = inTransitUnits;
+    gameState.supplyThroughput.unitsInNetwork = Math.max(
+      0,
+      gameState.supplyThroughput.totalUnits - gameState.supplyThroughput.deliveredUnits,
+    );
+    gameState.supplyThroughput.peakUnitsPerSecond = Math.max(
+      gameState.supplyThroughput.peakUnitsPerSecond,
+      unitsPerSecond,
+    );
   }
 
   function canAcceptInput() {
@@ -288,7 +326,8 @@
 
       movement.distance = Math.min(
         movement.routeLength,
-        movement.distance + movement.speed * movement.speedMultiplier * movementDelta,
+        movement.distance
+          + movement.speed * movement.alignmentFactor * movement.speedMultiplier * movementDelta,
       );
       const point = pointOnRoute(movement.route, movement.distance);
       load.position = {
@@ -392,6 +431,10 @@
 
     gameState.loadProgress = gameState.nodes.length;
     gameState.supplyThroughput.loadsDelivered += gameState.loads.length;
+    gameState.supplyThroughput.deliveredUnits += gameState.loads.reduce(
+      (total, load) => total + load.materialUnits,
+      0,
+    );
     setGameOutcome("won");
   }
 
@@ -465,6 +508,11 @@
     const route = getLoadRoute(gameState.loadProgress, toNodeIndex, chute);
     const routeLength = getRouteLength(route);
     const lateralOffset = alignment.rollError * 2.5;
+    const largestError = Math.max(Math.abs(alignment.pitchError), Math.abs(alignment.rollError));
+    const alignmentFactor = Math.max(
+      0.5,
+      1 - largestError / (ALIGNMENT_TOLERANCE_DEGREES * 2),
+    );
     const routeStart = pointOnRoute(route, 0);
 
     gameState.loads.forEach((load, index) => {
@@ -482,6 +530,7 @@
         distance: 0,
         delaySeconds: LOAD_LAYOUT[index].delaySeconds,
         speed: LOAD_SPEED,
+        alignmentFactor,
         speedMultiplier: 1,
         laneOffset: load.laneOffset + lateralOffset,
         hitHazards: [],
@@ -499,7 +548,7 @@
       toNodeIndex,
       chute,
     };
-    gameState.supplyThroughput.unitsPerSecond = gameState.loads.length * LOAD_SPEED / routeLength;
+    updateSupplyFlow();
     setFeedback(
       isLastNode
         ? `BALANCED · ROUTING TO OUTPUT ${gameState.chuteTargets.selected}`
@@ -1185,7 +1234,7 @@
     context.font = "9px 'Segoe UI', sans-serif";
     context.fillText(
       gameState.outcome === "won"
-        ? `OUTPUT ${gameState.chuteTargets.selected} · ${gameState.supplyThroughput.loadsDelivered} LOADS DELIVERED`
+        ? `OUTPUT ${gameState.chuteTargets.selected} · ${gameState.supplyThroughput.deliveredUnits} UNITS DELIVERED`
         : gameState.failureReason || "Reset the stage to begin another run.",
       WORLD_WIDTH / 2,
       cardY + 122,
@@ -1278,6 +1327,74 @@
     context.fillText("MYCELIUM / LIVE", panelX + 132, panelY + 49);
   }
 
+  function drawSupplyFlow() {
+    const panel = FLOW_PANEL;
+    const flow = gameState.supplyThroughput.unitsPerSecond;
+    const hasRisk = gameState.loads.some((load) => load.status === "at-risk" || load.status === "failed");
+    const stateLabel = gameState.gameMode === "lost"
+      ? "FLOW STOPPED"
+      : gameState.supplyThroughput.deliveredUnits === gameState.supplyThroughput.totalUnits
+        ? "DELIVERED"
+        : flow > 0
+          ? hasRisk ? "AT RISK · SLOWED" : "FLOWING"
+          : gameState.loadBalance.inTolerance ? "READY" : "ALIGNMENT REQUIRED";
+    const flowColor = gameState.gameMode === "lost" || hasRisk
+      ? "#efb980"
+      : flow > 0 ? "#b8e9a1" : "#91a58a";
+
+    context.fillStyle = "rgba(6, 16, 12, 0.88)";
+    context.strokeStyle = "rgba(169, 190, 132, 0.34)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(panel.x, panel.y, panel.width, panel.height, 10);
+    context.fill();
+    context.stroke();
+
+    context.fillStyle = "#a9bd92";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.letterSpacing = "1.5px";
+    context.fillText("HYPHAE SUPPLY FLOW", panel.x + 14, panel.y + 18);
+    context.letterSpacing = "0px";
+
+    context.fillStyle = flowColor;
+    context.font = "300 24px 'Segoe UI', sans-serif";
+    context.fillText(flow.toFixed(1), panel.x + 14, panel.y + 51);
+    context.fillStyle = "#aebf9b";
+    context.font = "8px 'Segoe UI', sans-serif";
+    context.fillText("UNITS / SEC", panel.x + 80, panel.y + 49);
+    context.fillStyle = flowColor;
+    context.font = "600 7px 'Segoe UI', sans-serif";
+    context.textAlign = "right";
+    context.fillText(stateLabel, panel.x + panel.width - 13, panel.y + 49);
+    context.textAlign = "start";
+
+    const barX = panel.x + 14;
+    const barY = panel.y + 62;
+    const barWidth = panel.width - 28;
+    context.fillStyle = "rgba(133, 157, 121, 0.2)";
+    context.fillRect(barX, barY, barWidth, 6);
+    context.fillStyle = flowColor;
+    context.shadowColor = flowColor;
+    context.shadowBlur = flow > 0 ? 6 : 0;
+    context.fillRect(barX, barY, barWidth * Math.min(flow / MAX_FLOW_UNITS_PER_SECOND, 1), 6);
+    context.shadowBlur = 0;
+
+    context.fillStyle = "#d4e4c2";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.fillText(
+      `DELIVERED ${gameState.supplyThroughput.deliveredUnits}/${gameState.supplyThroughput.totalUnits} UNITS`,
+      panel.x + 14,
+      panel.y + 83,
+    );
+    context.fillStyle = "#9eb58f";
+    context.font = "7px 'Segoe UI', sans-serif";
+    context.fillText(
+      `MOVING ${gameState.supplyThroughput.inTransitUnits}  ·  NETWORK ${gameState.supplyThroughput.unitsInNetwork}`,
+      panel.x + 14,
+      panel.y + 100,
+    );
+  }
+
   function draw(time) {
     context.setTransform(window.devicePixelRatio > 2 ? 2 : window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio > 2 ? 2 : window.devicePixelRatio || 1, 0, 0);
     context.fillStyle = "#08130f";
@@ -1298,6 +1415,7 @@
     context.letterSpacing = "0px";
 
     drawInstrument();
+    drawSupplyFlow();
     drawNodePanel();
     if (gameState.outcome !== null) drawResultScreen();
   }
