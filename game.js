@@ -12,14 +12,22 @@
   }));
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const LEVEL_COUNT = 2;
+  const ALIGNMENT_TOLERANCE_DEGREES = 2;
+  const MAX_ANGLE_DEGREES = 45;
+  const LOAD_TRAVEL_SECONDS = 0.7;
   const NODE_LAYOUT = [
-    { id: "entry", label: "ENTRY NODE", x: 196, y: 397 },
-    { id: "lower", label: "LOWER JUNCTION", x: 394, y: 326 },
-    { id: "switchback", label: "SWITCHBACK NODE", x: 390, y: 258 },
-    { id: "upper", label: "UPPER JUNCTION", x: 395, y: 192 },
+    { id: "entry", label: "ENTRY NODE", x: 196, y: 397, targetPitch: 0, targetRoll: 0 },
+    { id: "lower", label: "LOWER JUNCTION", x: 394, y: 326, targetPitch: 2, targetRoll: -3 },
+    { id: "switchback", label: "SWITCHBACK NODE", x: 364, y: 240, targetPitch: -3, targetRoll: 4 },
+    { id: "upper", label: "UPPER JUNCTION", x: 558, y: 154, targetPitch: 4, targetRoll: 0 },
+    { id: "split", label: "OUTPUT JUNCTION", x: 710, y: 154, targetPitch: 0, targetRoll: -2 },
   ];
-  const NODE_PANEL = { x: 704, y: 250, width: 230, height: 178 };
-  const MECHANISM_BUTTON = { x: 716, y: 334, width: 206, height: 34 };
+  const NODE_PANEL = { x: 704, y: 232, width: 230, height: 195 };
+  const MECHANISM_BUTTON = { x: 716, y: 342, width: 206, height: 34 };
+  const CHUTE_HIT_AREAS = [
+    { target: "A", x: 736, y: 103, width: 68, height: 87 },
+    { target: "B", x: 824, y: 103, width: 68, height: 87 },
+  ];
 
   let width = 0;
   let height = 0;
@@ -49,17 +57,24 @@
         mechanismActive: false,
       })),
       selectedNodeId: NODE_LAYOUT[0].id,
+      loadProgress: 0,
+      loadTransfer: null,
       feedback: null,
       mechanismsActivated: 0,
       loadBalance: {
-        percentage: 50,
+        percentage: 100,
+        inTolerance: true,
+        pitchError: 0,
+        rollError: 0,
       },
       supplyThroughput: {
         unitsPerSecond: 0,
+        loadsDelivered: 0,
       },
       chuteTargets: {
         primary: "A",
         secondary: "B",
+        selected: "A",
       },
       timers: {
         elapsedSeconds: 0,
@@ -95,6 +110,29 @@
 
     gameState.timers.elapsedSeconds += deltaSeconds;
     gameState.timers.levelElapsedSeconds += deltaSeconds;
+    if (!gameState.loadTransfer) return;
+
+    gameState.loadTransfer.progress = Math.min(
+      1,
+      gameState.loadTransfer.progress + deltaSeconds / LOAD_TRAVEL_SECONDS,
+    );
+    if (gameState.loadTransfer.progress < 1) return;
+
+    const transfer = gameState.loadTransfer;
+    gameState.loadTransfer = null;
+    gameState.supplyThroughput.unitsPerSecond = 0;
+    if (transfer.toNodeIndex !== null) {
+      gameState.loadProgress = transfer.toNodeIndex;
+      const nextNode = gameState.nodes[transfer.toNodeIndex];
+      gameState.selectedNodeId = nextNode.id;
+      updateSelectedMeasurements(nextNode);
+      setFeedback(`LOAD ARRIVED · ${nextNode.label}`, "progress");
+      return;
+    }
+
+    gameState.loadProgress = gameState.nodes.length;
+    gameState.supplyThroughput.loadsDelivered += 1;
+    setGameOutcome("won");
   }
 
   function canAcceptInput() {
@@ -103,6 +141,33 @@
 
   function selectedNode() {
     return gameState.nodes.find((node) => node.id === gameState.selectedNodeId);
+  }
+
+  function getAlignment(node) {
+    const pitchError = node.pitchDegrees - node.targetPitch;
+    const rollError = node.rollDegrees - node.targetRoll;
+    const inTolerance = Math.abs(pitchError) <= ALIGNMENT_TOLERANCE_DEGREES
+      && Math.abs(rollError) <= ALIGNMENT_TOLERANCE_DEGREES;
+    const largestError = Math.max(Math.abs(pitchError), Math.abs(rollError));
+
+    return {
+      pitchError,
+      rollError,
+      inTolerance,
+      percentage: Math.max(0, Math.round((1 - largestError / MAX_ANGLE_DEGREES) * 100)),
+    };
+  }
+
+  function updateSelectedMeasurements(node) {
+    const alignment = getAlignment(node);
+    gameState.inclinometerAngles.pitchDegrees = node.pitchDegrees;
+    gameState.inclinometerAngles.rollDegrees = node.rollDegrees;
+    gameState.loadBalance = {
+      percentage: alignment.percentage,
+      inTolerance: alignment.inTolerance,
+      pitchError: alignment.pitchError,
+      rollError: alignment.rollError,
+    };
   }
 
   function setFeedback(message, kind = "change") {
@@ -115,8 +180,7 @@
     if (!node) return false;
 
     gameState.selectedNodeId = node.id;
-    gameState.inclinometerAngles.pitchDegrees = node.pitchDegrees;
-    gameState.inclinometerAngles.rollDegrees = node.rollDegrees;
+    updateSelectedMeasurements(node);
     setFeedback(`${node.label} SELECTED`, "select");
     return true;
   }
@@ -124,22 +188,78 @@
   function adjustSelectedNode(axis, amount) {
     if (!canAcceptInput()) return false;
     const node = selectedNode();
+    if (node.mechanismActive) {
+      setFeedback("NODE SECURED · LOAD ALREADY PASSED", "warning");
+      return false;
+    }
     const property = axis === "pitch" ? "pitchDegrees" : "rollDegrees";
-    const nextAngle = Math.max(-45, Math.min(45, node[property] + amount));
+    const nextAngle = Math.max(-MAX_ANGLE_DEGREES, Math.min(MAX_ANGLE_DEGREES, node[property] + amount));
     if (nextAngle === node[property]) return false;
 
     node[property] = nextAngle;
-    gameState.inclinometerAngles[property] = nextAngle;
-    setFeedback(`${axis.toUpperCase()} ${nextAngle > 0 ? "+" : ""}${nextAngle.toFixed(0)}°`, "change");
+    updateSelectedMeasurements(node);
+    const alignment = getAlignment(node);
+    setFeedback(
+      `${axis.toUpperCase()} ${nextAngle > 0 ? "+" : ""}${nextAngle}° · ${alignment.inTolerance ? "IN RANGE" : "OUT OF RANGE"}`,
+      alignment.inTolerance ? "aligned" : "change",
+    );
     return true;
   }
 
   function activateMechanism() {
     if (!canAcceptInput()) return false;
+    if (gameState.loadTransfer) {
+      setFeedback("LOAD IN TRANSIT · PLEASE WAIT", "warning");
+      return false;
+    }
+
     const node = selectedNode();
-    node.mechanismActive = !node.mechanismActive;
-    if (node.mechanismActive) gameState.mechanismsActivated += 1;
-    setFeedback(node.mechanismActive ? "COUPLING ENGAGED" : "COUPLING RELEASED", "mechanism");
+    if (node.mechanismActive) {
+      setFeedback("NODE ALREADY SECURED", "warning");
+      return false;
+    }
+
+    const activeNode = gameState.nodes[gameState.loadProgress];
+    if (!activeNode || activeNode.id !== node.id) {
+      setFeedback(`LOAD WAITING AT ${activeNode ? activeNode.label : "OUTPUT"}`, "warning");
+      return false;
+    }
+
+    const alignment = getAlignment(node);
+    updateSelectedMeasurements(node);
+    if (!alignment.inTolerance) {
+      setFeedback(`MISALIGNED · KEEP BOTH AXES WITHIN ±${ALIGNMENT_TOLERANCE_DEGREES}°`, "warning");
+      return false;
+    }
+
+    node.mechanismActive = true;
+    gameState.mechanismsActivated += 1;
+    const isLastNode = gameState.loadProgress === gameState.nodes.length - 1;
+    gameState.loadTransfer = {
+      fromNodeIndex: gameState.loadProgress,
+      toNodeIndex: isLastNode ? null : gameState.loadProgress + 1,
+      chute: isLastNode ? gameState.chuteTargets.selected : null,
+      progress: 0,
+    };
+    gameState.supplyThroughput.unitsPerSecond = 1 / LOAD_TRAVEL_SECONDS;
+    setFeedback(
+      isLastNode
+        ? `BALANCED · ROUTING TO OUTPUT ${gameState.chuteTargets.selected}`
+        : `BALANCED · LOAD MOVING TO NODE ${gameState.loadProgress + 2}`,
+      "progress",
+    );
+    return true;
+  }
+
+  function selectChute(target) {
+    if (!canAcceptInput()) return false;
+    if (target !== "A" && target !== "B") return false;
+    if (gameState.loadTransfer) {
+      setFeedback("LOAD IN TRANSIT · PLEASE WAIT", "warning");
+      return false;
+    }
+    gameState.chuteTargets.selected = target;
+    setFeedback(`OUTPUT ${target} SELECTED`, "select");
     return true;
   }
 
@@ -167,6 +287,13 @@
 
     if (isInside(point, MECHANISM_BUTTON)) {
       activateMechanism();
+      event.preventDefault();
+      return;
+    }
+
+    const chute = CHUTE_HIT_AREAS.find((area) => isInside(point, area));
+    if (chute) {
+      selectChute(chute.target);
       event.preventDefault();
       return;
     }
@@ -215,6 +342,11 @@
     const nodeIndex = Number(key) - 1;
     if (Number.isInteger(nodeIndex) && nodeIndex >= 0 && nodeIndex < gameState.nodes.length) {
       selectNode(gameState.nodes[nodeIndex].id);
+      event.preventDefault();
+      return;
+    }
+    if (key === "a" || key === "b") {
+      selectChute(key.toUpperCase());
       event.preventDefault();
       return;
     }
@@ -452,12 +584,14 @@
     context.restore();
   }
 
-  function drawChute(x, label, time) {
+  function drawChute(x, label, time, selected) {
     const top = 112;
     const width = 64;
-    const glow = 0.72 + Math.sin(time * 2 + x) * 0.12;
+    const glow = (selected ? 0.95 : 0.72) + Math.sin(time * 2 + x) * 0.08;
 
     context.save();
+    context.shadowColor = selected ? "#c8f5a8" : "#9ce5a4";
+    context.shadowBlur = selected ? 16 : 0;
     const light = context.createRadialGradient(x, top + 36, 3, x, top + 36, 57);
     light.addColorStop(0, `rgba(169, 239, 177, ${glow * 0.33})`);
     light.addColorStop(1, "rgba(85, 151, 105, 0)");
@@ -478,9 +612,10 @@
     context.closePath();
     context.fillStyle = "#26392c";
     context.fill();
-    context.strokeStyle = "#779b73";
-    context.lineWidth = 1.5;
+    context.strokeStyle = selected ? "#d1f4b0" : "#779b73";
+    context.lineWidth = selected ? 2.5 : 1.5;
     context.stroke();
+    context.shadowBlur = 0;
 
     context.beginPath();
     context.moveTo(x, top + 25);
@@ -497,6 +632,11 @@
     context.letterSpacing = "1px";
     context.textAlign = "center";
     context.fillText(label, x, top - 14);
+    if (selected) {
+      context.fillStyle = "#e0f6bf";
+      context.font = "600 7px 'Segoe UI', sans-serif";
+      context.fillText("TARGET", x, top + 68);
+    }
     context.textAlign = "start";
     context.letterSpacing = "0px";
     context.restore();
@@ -504,12 +644,14 @@
 
   function drawInclinometerNode(node, index, time) {
     const selected = node.id === gameState.selectedNodeId;
+    const current = gameState.nodes[gameState.loadProgress]?.id === node.id;
+    const alignment = getAlignment(node);
     const radius = selected ? 11 : 8;
 
     context.save();
-    if (node.mechanismActive || selected) {
-      context.shadowColor = node.mechanismActive ? "#aaffb5" : "#c5e8a4";
-      context.shadowBlur = node.mechanismActive ? 17 : 10;
+    if (node.mechanismActive || current || selected) {
+      context.shadowColor = node.mechanismActive || alignment.inTolerance ? "#aaffb5" : "#ffd08b";
+      context.shadowBlur = node.mechanismActive ? 17 : selected || current ? 12 : 7;
     }
 
     context.beginPath();
@@ -519,7 +661,7 @@
     context.shadowBlur = 0;
     context.strokeStyle = node.mechanismActive
       ? "#d9ffd1"
-      : selected ? "#e4f2c5" : "#83bd83";
+      : selected ? "#e4f2c5" : alignment.inTolerance ? "#b5d890" : "#d59c70";
     context.lineWidth = selected ? 2 : 1.4;
     context.stroke();
 
@@ -542,9 +684,63 @@
     context.restore();
   }
 
+  function drawBalanceIndicator(node, alignment) {
+    const centerX = NODE_PANEL.x + 194;
+    const centerY = NODE_PANEL.y + 69;
+    const scalePerDegree = 2.5;
+    const bobX = centerX + Math.max(-15, Math.min(15, alignment.rollError * scalePerDegree));
+    const bobY = centerY + Math.max(-15, Math.min(15, alignment.pitchError * scalePerDegree));
+
+    context.save();
+    context.beginPath();
+    context.arc(centerX, centerY, 18, 0, Math.PI * 2);
+    context.fillStyle = "rgba(22, 38, 27, 0.9)";
+    context.fill();
+    context.strokeStyle = "rgba(170, 197, 145, 0.56)";
+    context.lineWidth = 1;
+    context.stroke();
+    context.beginPath();
+    context.moveTo(centerX - 14, centerY);
+    context.lineTo(centerX + 14, centerY);
+    context.moveTo(centerX, centerY - 14);
+    context.lineTo(centerX, centerY + 14);
+    context.strokeStyle = "rgba(173, 194, 151, 0.38)";
+    context.stroke();
+
+    context.fillStyle = "rgba(133, 204, 129, 0.18)";
+    context.fillRect(centerX - 5, centerY - 5, 10, 10);
+    context.strokeStyle = "#a8db91";
+    context.strokeRect(centerX - 5, centerY - 5, 10, 10);
+
+    context.beginPath();
+    context.moveTo(centerX, centerY - 14);
+    context.lineTo(bobX, bobY);
+    context.strokeStyle = alignment.inTolerance ? "#d7f0b2" : "#f1b878";
+    context.lineWidth = 1.5;
+    context.stroke();
+    context.beginPath();
+    context.arc(bobX, bobY, 3.5, 0, Math.PI * 2);
+    context.fillStyle = alignment.inTolerance ? "#d7f0b2" : "#f1b878";
+    context.shadowColor = context.fillStyle;
+    context.shadowBlur = 7;
+    context.fill();
+    context.restore();
+  }
+
+  function formatAngle(degrees) {
+    return `${degrees > 0 ? "+" : ""}${degrees}°`;
+  }
+
   function drawNodePanel() {
     const panel = NODE_PANEL;
     const node = selectedNode();
+    const nodeIndex = gameState.nodes.findIndex((candidate) => candidate.id === node.id);
+    const alignment = getAlignment(node);
+    const isCurrentNode = nodeIndex === gameState.loadProgress;
+    const canAdvance = isCurrentNode
+      && alignment.inTolerance
+      && !node.mechanismActive
+      && !gameState.loadTransfer;
     const button = MECHANISM_BUTTON;
 
     context.fillStyle = "rgba(6, 16, 12, 0.9)";
@@ -558,31 +754,56 @@
     context.fillStyle = "#a9bd92";
     context.font = "600 8px 'Segoe UI', sans-serif";
     context.letterSpacing = "1.5px";
-    context.fillText("INCLINOMETER NODE", panel.x + 14, panel.y + 19);
+    context.fillText("HYPHAE BALANCE NODE", panel.x + 14, panel.y + 19);
     context.letterSpacing = "0px";
 
     context.fillStyle = "#e2edcf";
     context.font = "600 11px 'Segoe UI', sans-serif";
-    context.fillText(node.label, panel.x + 14, panel.y + 43);
+    context.fillText(`${nodeIndex + 1}/${gameState.nodes.length} · ${node.label}`, panel.x + 14, panel.y + 42);
     context.fillStyle = "#bdd29e";
-    context.font = "11px 'Segoe UI', sans-serif";
+    context.font = "9px 'Segoe UI', sans-serif";
     context.fillText(
-      `PITCH ${node.pitchDegrees > 0 ? "+" : ""}${node.pitchDegrees}°   ROLL ${node.rollDegrees > 0 ? "+" : ""}${node.rollDegrees}°`,
+      `LIVE  P ${formatAngle(node.pitchDegrees)}  R ${formatAngle(node.rollDegrees)}`,
       panel.x + 14,
-      panel.y + 66,
+      panel.y + 61,
     );
+    context.fillText(
+      `AIM   P ${formatAngle(node.targetPitch)}  R ${formatAngle(node.targetRoll)}`,
+      panel.x + 14,
+      panel.y + 80,
+    );
+    drawBalanceIndicator(node, alignment);
+
+    const statusText = gameState.loadTransfer
+      ? "LOAD IN TRANSIT"
+      : node.mechanismActive
+        ? "NODE SECURED · LOAD PASSED"
+        : isCurrentNode
+          ? alignment.inTolerance
+            ? `BALANCED ${gameState.loadBalance.percentage}% · WITHIN ±${ALIGNMENT_TOLERANCE_DEGREES}°`
+            : `OUT OF RANGE · LIMIT ±${ALIGNMENT_TOLERANCE_DEGREES}° / AXIS`
+          : `WAIT FOR ${gameState.nodes[gameState.loadProgress]?.label ?? "OUTPUT"}`;
+    context.fillStyle = alignment.inTolerance ? "#c8e8ad" : "#efb980";
+    context.font = "600 8px 'Segoe UI', sans-serif";
+    context.fillText(statusText, panel.x + 14, panel.y + 101);
 
     context.beginPath();
     context.roundRect(button.x, button.y, button.width, button.height, 7);
-    context.fillStyle = node.mechanismActive ? "#6e9d69" : "#304a35";
+    context.fillStyle = canAdvance ? "#567c50" : "#26382c";
     context.fill();
-    context.strokeStyle = node.mechanismActive ? "#c4edaa" : "#789c75";
+    context.strokeStyle = canAdvance ? "#c4edaa" : "#60775f";
     context.stroke();
     context.fillStyle = "#edf5df";
     context.font = "700 9px 'Segoe UI', sans-serif";
     context.textAlign = "center";
     context.fillText(
-      node.mechanismActive ? "RELEASE COUPLING" : "ENGAGE COUPLING",
+      node.mechanismActive
+        ? "NODE SECURED"
+        : gameState.loadTransfer
+          ? "LOAD IN TRANSIT"
+          : isCurrentNode
+            ? alignment.inTolerance ? "ADVANCE LOAD" : "ALIGN TO TARGET"
+            : "WAIT FOR LOAD",
       button.x + button.width / 2,
       button.y + 21,
     );
@@ -590,11 +811,50 @@
 
     context.fillStyle = "#9eb58f";
     context.font = "8px 'Segoe UI', sans-serif";
-    context.fillText("DRAG NODE · ARROWS ALIGN · SHIFT = 5°", panel.x + 14, panel.y + 137);
-    const feedback = gameState.feedback ? gameState.feedback.message : "1-4 SELECT NODE  ·  SPACE ACTIVATE";
-    context.fillStyle = gameState.feedback?.kind === "mechanism" ? "#d6f1b5" : "#b9d39f";
+    context.fillText(`VALID WINDOW: ±${ALIGNMENT_TOLERANCE_DEGREES}° EACH AXIS · BALANCE ${gameState.loadBalance.percentage}%`, panel.x + 14, panel.y + 151);
+    const feedback = gameState.feedback
+      ? gameState.feedback.message
+      : `ARROWS/DRAG ALIGN · A/B OR CLICK EXIT`;
+    context.fillStyle = gameState.feedback && gameState.feedback.kind === "warning"
+      ? "#f1bd86"
+      : gameState.feedback && gameState.feedback.kind === "progress"
+        ? "#d6f1b5"
+        : "#b9d39f";
     context.font = "600 8px 'Segoe UI', sans-serif";
-    context.fillText(feedback, panel.x + 14, panel.y + 159);
+    context.fillText(feedback, panel.x + 14, panel.y + 174);
+  }
+
+  function drawRouteLoad() {
+    let x;
+    let y;
+    if (gameState.loadTransfer) {
+      const transfer = gameState.loadTransfer;
+      const from = gameState.nodes[transfer.fromNodeIndex];
+      const destination = transfer.toNodeIndex === null
+        ? CHUTE_HIT_AREAS.find((area) => area.target === transfer.chute)
+        : gameState.nodes[transfer.toNodeIndex];
+      x = from.x + (destination.x - from.x) * transfer.progress;
+      y = from.y + (destination.y - from.y) * transfer.progress;
+    } else {
+      const node = gameState.nodes[gameState.loadProgress];
+      if (node) {
+        x = node.x + 13;
+        y = node.y - 14;
+      } else {
+        const destination = CHUTE_HIT_AREAS.find((area) => area.target === gameState.chuteTargets.selected);
+        x = destination.x + destination.width / 2;
+        y = destination.y + 43;
+      }
+    }
+
+    context.save();
+    context.beginPath();
+    context.arc(x, y, 5, 0, Math.PI * 2);
+    context.fillStyle = "#f4d28a";
+    context.shadowColor = "#f2c66f";
+    context.shadowBlur = 14;
+    context.fill();
+    context.restore();
   }
 
   function drawResultScreen() {
@@ -622,7 +882,13 @@
     context.fillText(`LEVEL ${gameState.currentLevel}  ·  ALL CONTROLS LOCKED`, WORLD_WIDTH / 2, cardY + 91);
     context.fillStyle = "#8ea287";
     context.font = "9px 'Segoe UI', sans-serif";
-    context.fillText("Reset the stage to begin another run.", WORLD_WIDTH / 2, cardY + 122);
+    context.fillText(
+      gameState.outcome === "won"
+        ? `OUTPUT ${gameState.chuteTargets.selected} · LOAD DELIVERED`
+        : "Reset the stage to begin another run.",
+      WORLD_WIDTH / 2,
+      cardY + 122,
+    );
     context.textAlign = "start";
   }
 
@@ -648,13 +914,13 @@
 
     for (const platform of platforms) drawPlatform(platform, time);
 
-    drawChute(770, "OUTPUT A", time);
-    drawChute(858, "OUTPUT B", time);
+    drawChute(770, "OUTPUT A", time, gameState.chuteTargets.selected === "A");
+    drawChute(858, "OUTPUT B", time, gameState.chuteTargets.selected === "B");
 
     context.fillStyle = "rgba(207, 225, 188, 0.8)";
     context.font = "600 8px 'Segoe UI', sans-serif";
     context.letterSpacing = "1.5px";
-    context.fillText("SWITCHBACK", 371, 247);
+    context.fillText("SWITCHBACK", 403, 239);
     context.letterSpacing = "0px";
 
     context.fillStyle = "rgba(176, 209, 157, 0.72)";
@@ -668,6 +934,7 @@
     context.letterSpacing = "0px";
 
     gameState.nodes.forEach((node, index) => drawInclinometerNode(node, index, time));
+    drawRouteLoad();
   }
 
   function drawInstrument() {
